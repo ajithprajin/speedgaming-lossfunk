@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STEEL CUT OATS PANIC!</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bowlby+One+SC&family=Lilita+One&family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#292D2A;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  canvas{width:min(100vw,150vh);aspect-ratio:3/2;height:auto;display:block;border:4px solid #292D2A;box-sizing:border-box;background:#E8D6AD;outline:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="640" tabindex="0"></canvas>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// ===== STEEL CUT OATS PANIC! =====
+// Steel (steel-cut oats, steel carts) + Scarcity (20 boxes, never restocked).
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 960, H = 600, HV = 640, HUD = 48, Z = 1.3;          // world size, canvas height, HUD height, camera zoom
+const VW = W / Z, VH = (HV - HUD) / Z;                         // visible world size
+const R = 14, IMPULSE = 40, MAXV = 330, STOCK = 3, GZ = 38;     // GZ = drive-by grab zone around each oat stand
+
+// palette (from the brief)
+const BEIGE = '#E8D6AD', RED = '#C84C36', MINT = '#A9C7A5', MUSTARD = '#E8B94F', CREAM = '#F5EEDC',
+      STEEL = '#87969A', INK = '#292D2A', BLUE = '#A8C5D2', TILE2 = '#DEC99B', STEELD = '#6B7A7E';
+const F = {
+  title: '"Bowlby One SC", Impact, "Arial Black", sans-serif',
+  ui: '"Lilita One", "Arial Rounded MT Bold", "Trebuchet MS", sans-serif',
+  hand: '"Patrick Hand", "Comic Sans MS", "Marker Felt", cursive',
+};
+['20px "Bowlby One SC"', '20px "Lilita One"', '20px "Patrick Hand"'].forEach(f => { try { document.fonts.load(f); } catch (e) {} });
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wrap = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+const fr = x => { x = Math.sin(x * 12.9898) * 43758.5453; return x - Math.floor(x); };
+
+// ---------- audio ----------
+let AC = null;
+function beep(f, d = .08, type = 'square', vol = .05, slide = 0) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    if (slide) o.frequency.linearRampToValueAtTime(Math.max(30, f + slide), t + d);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + d);
+    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + d);
+  } catch (e) {}
+}
+
+// ---------- quirky characters ----------
+const CHARS = [
+  { name: 'Grandma Gladys', emoji: '👵', color: '#D98BB8', push: 1, turn: 1, grip: 6, ai: .9,
+    quirk: 'Sharp elbows, sharper coupons. Grips the floor like a vice.',
+    grab: ['Back in my day oats came in TWO sizes.', 'Hush, dear. This one is mine.'],
+    bonk: ['My hip! My HIP!', 'Watch it, sonny!'], salty: ['I will tell your mother.', 'Unbelievable. Manners!'] },
+  { name: 'Gym Bro Chad', emoji: '💪', color: '#E8803C', push: 1.5, turn: .65, grip: 3, ai: 1,
+    quirk: 'Enormous pushes. Steers like a boulder on wheels.',
+    grab: ["It's called cutting. Steel-cutting.", 'Gains. Oat gains.'],
+    bonk: ['Bro. BRO.', 'Skipped leg day, not aisle day.'], salty: ['Not cool, bro.', 'My protein!'] },
+  { name: 'Prepper Dale', emoji: '🧔', color: '#7FA05E', push: .85, turn: 1.1, grip: 7, ai: .85,
+    quirk: 'Slow starter, rock-solid grip. Owns 400 cans. Wants more.',
+    grab: ['For the bunker.', 'Stockpile: 401 boxes.'],
+    bonk: ['They KNEW I was coming.', 'Hostile terrain. Noted.'], salty: ['This is how it starts.', 'Society is collapsing.'] },
+  { name: 'Toddler Theo', emoji: '👶', color: '#6FB7D6', push: 1.2, turn: 1.5, grip: 2.2, ai: 1.1,
+    quirk: 'Turns on a dime. Drifts like soap in a bathtub.',
+    grab: ['OAT! OAT! OAT!', 'MINE.'], bonk: ['Waaah!', 'Again! Again!'], salty: ['NO!!', 'I hate you.'] },
+  { name: 'Wizard Wendell', emoji: '🧙', color: '#9A86D6', push: 1, turn: 1.2, grip: 4.5, ai: .95,
+    quirk: 'Balanced. Insists the oats are "ancient and powerful".',
+    grab: ['You shall not pass... the oats.', 'The oats were with me all along.'],
+    bonk: ['A minor setback.', 'Fly, you fools!'], salty: ['Fool of a Took!', 'Foul play!'] },
+  { name: 'Raccoon Rick', emoji: '🦝', color: '#A4A6B0', push: 1.1, turn: 1.3, grip: 3.5, ai: 1.05,
+    quirk: 'Nimble. Sketchy. Wearing a trench coat. Totally legal.',
+    grab: ['Totally legally acquired.', '*chittering intensifies*'],
+    bonk: ['Nothing to see here.', 'Trash? No. Treasure.'], salty: ['Hey, that was MY oat!', 'I SAW IT FIRST.'] },
+  { name: 'Influencer Skye', emoji: '🤳', color: '#F08FB0', push: 1, turn: 1, grip: 4, ai: .95,
+    quirk: 'Average cart, above-average caption. Will stop to film.',
+    grab: ['Link in bio! #oatlife', 'Get ready with me: oats edition.'],
+    bonk: ['Ugh, my lighting!', 'Content!'], salty: ['This is NOT aesthetic.', 'Cancelled.'] },
+  { name: 'Unit-7', emoji: '🤖', color: '#7FA6E8', push: 1.15, turn: .9, grip: 5.5, ai: 1.1,
+    quirk: 'Efficient. Cold. Calculated your odds of winning: low.',
+    grab: ['OATS ACQUIRED.', 'OPTIMAL.'], bonk: ['COLLISION.', 'ERR: SHELF.'], salty: ['DOES NOT COMPUTE.', 'ARGUMENT INVALID.'] },
+];
+
+// ---------- bios, bosses and levels (funny anecdotes live here) ----------
+const BIOS = {
+  'Grandma Gladys': 'Has a coupon for oats from 1994. Intends to use it.',
+  'Gym Bro Chad': 'Eats 40 eggs a day. Here for "complex carbs, bro."',
+  'Prepper Dale': 'Arrived Tuesday. Brought a tent, a thermos and opinions.',
+  'Toddler Theo': 'Is two. Technically not allowed to drive. Technically.',
+  'Wizard Wendell': 'Claims he conjured the cart from a pumpkin.',
+  'Raccoon Rick': 'Seen leaving 3 stores in "just a coat". Always oats.',
+  'Influencer Skye': 'Will film the oats, post them, and never eat them.',
+  'Unit-7': 'Escaped the self-checkout. Wants oats and revenge.',
+  'Manager Brian': 'Technically works here. Technically hid 4 boxes out back.',
+  'Mayor McGravy': 'Declared a State of Breakfast Emergency. Votes for himself.',
+  'Don Porridgeone': 'Runs the oat black market. Has a cat. Has a grudge.',
+};
+const BOSSES = [
+  { name: 'Manager Brian', emoji: '🧑‍💼', color: '#C9915A', push: 1.25, turn: 1.1, grip: 5, ai: 1.1, boss: true,
+    quirk: 'Has the keys.', grab: ['Employee discount!', 'I have the keys, Kevin.'],
+    bonk: ['This is a liability.', 'Incident report!'], salty: ['That is shoplifting.', 'I will call corporate.'] },
+  { name: 'Mayor McGravy', emoji: '🎩', color: '#7D6BA6', push: 1.3, turn: 1.2, grip: 5, ai: 1.15, boss: true,
+    quirk: 'Campaigning.', grab: ['Oats for the people. Mostly me.', 'Campaign promise: kept.'],
+    bonk: ['Recount!', 'I will be suing this aisle.'], salty: ['This is a smear campaign!', 'I demand a recount!'] },
+  { name: 'Don Porridgeone', emoji: '🕴️', color: '#4A4F4C', push: 1.4, turn: 1.3, grip: 5.5, ai: 1.25, boss: true,
+    quirk: 'Family business.', grab: ["I made him an oat he couldn't refuse.", 'Nothing personal. It is oatmeal.'],
+    bonk: ['My cousin Vinny will hear of this.', 'You will pay for the scratch.'], salty: ['You disrespect the family.', 'Sleep with the oats tonight.'] },
+];
+const LEVELS = [
+  { name: 'WARM-UP AISLE', rivals: 2, time: 60, ai: .8, smart: .6,
+    tag: 'Everyone is still pretending to be polite.',
+    intro: '7:58 AM. Doors open in two minutes. Nobody has made eye contact since 1994.',
+    ticker: ['Customers urged to "be reasonable". Customers ignore it.', 'Grandma Gladys: "I was here first, dear."'] },
+  { name: 'RUSH HOUR', rivals: 3, time: 60, ai: 1, smart: .9,
+    tag: 'The group chat found out.',
+    intro: 'Word got out. Someone just brought a folding chair. A FOLDING CHAIR. Into a cart race.',
+    ticker: ['Folding Chair Guy now has 40 followers.', 'Store reports 12 carts, 3 skateboards, 1 unicycle.'] },
+  { name: 'MANAGER SPECIAL', rivals: 3, time: 55, ai: 1.1, smart: 1.1, boss: BOSSES[0],
+    tag: 'Brian has noticed the chaos.',
+    intro: 'Brian from Aisle Management has noticed. Brian has "a vested interest" and a name badge he is very proud of.',
+    ticker: ['Brian reminds you he is "technically in charge".', 'Sign: Please do not skateboard the carts. (Everyone is.)'] },
+  { name: 'ELECTION DAY', rivals: 3, time: 55, ai: 1.25, smart: 1.3, boss: BOSSES[1],
+    tag: 'Vote Oats. Vote McGravy.',
+    intro: 'The Mayor declared a State of Breakfast Emergency. He is also running for re-election. In a cart.',
+    ticker: ['Mayor McGravy: "I did not skid, I governed."', 'Polls: 98% undecided, 2% hungry.'] },
+  { name: 'THE OAT CARTEL', rivals: 4, time: 50, ai: 1.4, smart: 1.5, boss: BOSSES[2],
+    tag: 'Last boxes on Earth. Good luck.',
+    intro: 'These are the last oats on Earth. The Cartel wants them. The Cartel has a cat. The cat is watching you.',
+    ticker: ['The Cartel cat was seen near the cereal aisle.', 'Experts say this is fine. (They are not experts.)'] },
+];
+const TICK = [
+  'BREAKING: Local man calls oats "fancy gravel". Chased out of town.',
+  'BREAKING: Raccoon seen leaving with 3 boxes and a rotisserie chicken.',
+  'WEATHER: Chance of oats, 0%.',
+  'SPORTS: Steel Cut Oats Panic declared an Olympic sport. By Dale.',
+  'TRAFFIC: Aisle 3 is a parking lot of regret.',
+  'ADVICE: Stay calm. Push harder.',
+];
+let level = 0, rivalsNext = [], won = false;
+const LV = () => LEVELS[level];
+
+// ---------- store map ----------
+const decor = [];
+const rowY = [130, 250, 370];
+const SECTIONS = [
+  [['BAKERY', MINT, 'bread'], ['FRUIT', MINT, 'fruit']],
+  [['DAIRY', MINT, 'dairy'], ['FROZEN', BLUE, 'frozen']],
+  [['CEREAL', MINT, 'cereal'], ['CORNFLAKES (EW)', MINT, 'flakes']],
+];
+rowY.forEach((y, i) => {
+  decor.push({ x: 110, y, w: 270, h: 40, label: SECTIONS[i][0][0], col: SECTIONS[i][0][1], kind: SECTIONS[i][0][2], seed: i * 2 + 1 });
+  decor.push({ x: 580, y, w: 270, h: 40, label: SECTIONS[i][1][0], col: SECTIONS[i][1][1], kind: SECTIONS[i][1][2], seed: i * 2 + 2 });
+});
+decor.push({ x: 60, y: 540, w: 130, h: 36, label: 'CHECKOUT 1', kind: 'checkout', seed: 11 });
+decor.push({ x: 770, y: 540, w: 130, h: 36, label: 'CHECKOUT 2', kind: 'checkout', seed: 12 });
+// 8 oat stands spread over the whole store (corners, walls, centre aisles, bottom), 3 boxes each = 24 boxes
+const SHELF_DEF = [
+  { x: 60, y: 46, w: 84, h: 28, lx: 102, ly: 96, vert: false },     // top-left corner
+  { x: 816, y: 46, w: 84, h: 28, lx: 858, ly: 96, vert: false },    // top-right corner
+  { x: 14, y: 250, w: 26, h: 100, lx: 88, ly: 332, vert: true },    // left wall
+  { x: 920, y: 250, w: 26, h: 100, lx: 872, ly: 332, vert: true },  // right wall
+  { x: 438, y: 190, w: 84, h: 28, lx: 480, ly: 174, vert: false },  // upper centre aisle
+  { x: 438, y: 440, w: 84, h: 28, lx: 480, ly: 424, vert: false },  // lower centre aisle
+  { x: 230, y: 556, w: 84, h: 28, lx: 272, ly: 536, vert: false },  // bottom-left
+  { x: 630, y: 556, w: 84, h: 28, lx: 672, ly: 536, vert: false },  // bottom-right
+];
+let shelves = [];
+
+// ---------- state ----------
+let state = 'title', youChar, carts = [], player, tl = 60, cd, popups = [], decals = [], shake = 0, pushCount = 0;
+let endTimer = 0, endReason = '', lockUntil = 0, lastTick = 0, clock = 0, camX = 0, camY = 0, roundT = 0;
+const keys = {};
+let loose = [], lastCall = false, slowT = 0, slowC = null;   // loose = boxes knocked out of carts
+const SLOW = 1.8;
+// steel roller shutters: each one seals a strip of the store, shrinking the floor
+const SHUT_DEF = [
+  { x: 0, y: 0, w: W, h: 110, nx: 0, ny: 1, label: 'BACK AISLE' },
+  { x: 0, y: 515, w: W, h: H - 515, nx: 0, ny: -1, label: 'CHECKOUTS' },
+  { x: 0, y: 0, w: 200, h: H, nx: 1, ny: 0, label: 'WEST WING' },
+  { x: 760, y: 0, w: 200, h: H, nx: -1, ny: 0, label: 'EAST WING' },
+];
+let shutters = [], BND = { x0: 0, x1: W, y0: 0, y1: H };
+const heavy = c => 1 / (1 + .15 * c.oats);          // every box you hoard makes your cart weaker
+// self-checkouts: park on one to bank your stash. banked oats are safe and weigh nothing
+const PADS = [{ x: 480, y: 330, r: 34 }], SCAN = .55;   // one till in the middle: everyone fights over it
+const tot = c => c.oats + (c.bank || 0);
+const bonusFor = n => n >= 5 ? 2 : n >= 3 ? 1 : 0;   // push your luck: bigger hauls pay extra
+// one random weather event per round
+const WEATHER = [
+  { name: 'FREAK SNOWSTORM', sub: 'Floor is pure ice. Everyone is panic-buying.', grip: .2, push: 1, max: 1.1 },
+  { name: 'HEATWAVE', sub: 'Too hot to push. Even the freezer gave up.', grip: 1, push: .6, max: .75 },
+  { name: 'HOLIDAY RUSH', sub: 'Everyone pushes twice as hard. Nobody is calm.', grip: 1, push: 1.6, max: 1.35 },
+];
+let weather = null, weatherAt = 14, weatherDone = false;
+const WM = () => weather ? WEATHER[weather.k] : { grip: 1, push: 1, max: 1 };
+const FRIENDLY = CHARS.filter(c => c.grip >= 4 && c.turn >= .9);   // strangers get a forgiving cart
+
+function newTitle() {
+  youChar = pick(FRIENDLY.concat(CHARS));
+  shelves = SHELF_DEF.map(s => ({ ...s, stock: STOCK }));
+  level = 0; won = false;
+  carts = []; popups = []; decals = []; player = null; tl = LV().time; state = 'title';
+  lockUntil = performance.now() + 700;      // don't let end-screen mashing skip the character reveal
+}
+function startRound() {
+  shelves = SHELF_DEF.map(s => ({ ...s, stock: STOCK }));
+  const hs = humanList();
+  const others = (rivalsNext.length ? rivalsNext : pickRivals(LV())).slice(0, aiCount(LV()));
+  const spots = [[480, 515]].concat([[200, 515], [340, 515], [620, 515], [760, 515]].sort(() => Math.random() - .5));
+  carts = [];
+  hs.forEach((h, i) => carts.push(makeCart(h.ch, spots[i][0], spots[i][1], h.id)));
+  others.forEach((c, i) => carts.push(makeCart(c, spots[hs.length + i][0], spots[hs.length + i][1], null)));
+  player = carts.find(c => c.pid === myId) || null;
+  if (!player) return;
+  popups = []; decals = []; loose = []; lastCall = false; slowT = 0; slowC = null; shutters = makeShutters(); BND = { x0: 0, x1: W, y0: 0, y1: H }; weather = null; weatherAt = rand(10, 18); weatherDone = false; tl = LV().time; won = false; cd = 3; pushCount = 0; endTimer = 0; shake = 0; lastTick = 4; roundT = 0;
+  camX = clamp(player.x - VW / 2, 0, W - VW); camY = clamp(player.y - VH / 2, 0, H - VH);
+  state = 'countdown';
+}
+function makeCart(ch, x, y, pid) {
+  return { ch, x, y, vx: 0, vy: 0, a: -Math.PI / 2, isPlayer: !!pid, pid: pid || null, oats: 0, cool: 0, pushT: rand(0, .4),
+    bub: '', bubT: 0, stealCool: 0, bank: 0, scan: 0, aiBrake: false, stuck: 0, tgt: null, think: 0, bonkCool: 0, skid: 0, last: null, lx: 0, ly: 0 };
+}
+function stockTotal() { return shelves.reduce((n, s) => n + s.stock, 0); }
+function humanList() { return net === 'host' ? humans : [{ id: myId, ch: youChar }]; }
+function aiCount(lv) { const n = humanList().length; return Math.max(0, Math.min(lv.rivals - (n - 1), 5 - n)); }
+function pickRivals(lv) {
+  const taken = humanList().map(h => h.ch);
+  const pool = CHARS.filter(c => !taken.includes(c)).sort(() => Math.random() - .5);
+  const n = aiCount(lv), r = lv.boss && n > 0 ? [lv.boss] : [];
+  while (r.length < n) r.push(pool.pop());
+  return r;
+}
+function goIntro() { rivalsNext = pickRivals(LV()); state = 'intro'; lockUntil = performance.now() + 600; }
+
+// ---------- input ----------
+addEventListener('keydown', e => {
+  if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  keys[e.code] = true;
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') onSpace();   // strangers press UP first
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+cv.addEventListener('pointerdown', () => { cv.focus(); onSpace(); });                // click/tap works too, and grabs focus
+cv.focus();
+
+function onSpace() {
+  if (net === 'client') {
+    if (player && (state === 'play' || (state === 'countdown' && cd <= 0))) { sendHost({ t: 'push' }); pushCount++; beep(140 + Math.hypot(player.vx, player.vy) * .4, .035, 'square', .02); }
+    return;
+  }
+  if (state === 'lobby') { if (net === 'host') { goIntro(); beep(440, .08, 'triangle', .06); } return; }
+  if (state === 'title') { if (performance.now() > lockUntil) { goIntro(); beep(440, .08, 'triangle', .06); } }
+  else if (state === 'intro') { if (performance.now() > lockUntil) { startRound(); beep(440, .08, 'triangle', .06); } }
+  else if (state === 'countdown') { if (cd <= 0) { push(player); pushCount++; } }
+  else if (state === 'play') { push(player); pushCount++; }
+  else if (state === 'end' && performance.now() > lockUntil) {
+    if (won && level >= LEVELS.length - 1) newTitle();                // beat the Cartel: back to the start
+    else { if (won) level++; goIntro(); }                              // win = next level, loss = try again
+  }
+}
+function push(c) {
+  const hv = heavy(c), wm = WM(), k = IMPULSE * c.ch.push * hv * wm.push, mx = MAXV * (.55 + .45 * hv) * wm.max;
+  c.vx += Math.cos(c.a) * k; c.vy += Math.sin(c.a) * k;
+  const s = Math.hypot(c.vx, c.vy);
+  if (s > mx) { c.vx *= mx / s; c.vy *= mx / s; }
+  if (c === player) beep(140 + s * .4, .035, 'square', .02);
+}
+
+// ---------- geometry ----------
+function obstacles() { return decor.concat(shelves); }
+function distToRect(px, py, r) { return Math.hypot(px - clamp(px, r.x, r.x + r.w), py - clamp(py, r.y, r.y + r.h)); }
+function blocked(px, py, ignore) {
+  if (px < BND.x0 + R || px > BND.x1 - R || py < BND.y0 + R || py > BND.y1 - R) return true;
+  for (const o of obstacles()) if (o !== ignore && distToRect(px, py, o) < R + 4) return true;
+  return false;
+}
+function collideRect(c, r) {
+  const cx = clamp(c.x, r.x, r.x + r.w), cy = clamp(c.y, r.y, r.y + r.h);
+  const dx = c.x - cx, dy = c.y - cy, d = Math.hypot(dx, dy);
+  if (d >= R) return 0;
+  let nx, ny, pen;
+  if (d > 1e-6) { nx = dx / d; ny = dy / d; pen = R - d; }
+  else {
+    const l = c.x - r.x, rt = r.x + r.w - c.x, t = c.y - r.y, b = r.y + r.h - c.y, m = Math.min(l, rt, t, b);
+    if (m === l) { nx = -1; ny = 0; } else if (m === rt) { nx = 1; ny = 0; } else if (m === t) { nx = 0; ny = -1; } else { nx = 0; ny = 1; }
+    pen = R + m;
+  }
+  c.x += nx * pen; c.y += ny * pen;
+  const vn = c.vx * nx + c.vy * ny;
+  if (vn < 0) { c.vx -= 1.35 * vn * nx; c.vy -= 1.35 * vn * ny; return -vn; }
+  return 0;
+}
+
+// ---------- speech ----------
+function say(c, text, force) { if (!force && c.bubT > .6) return; c.bub = text; c.bubT = 2.4; }
+function onBonk(c, impact) {
+  if (impact < 170 || c.bonkCool > 0) return;
+  c.bonkCool = 1.2;
+  popups.push({ x: c.x, y: c.y - 20, t: .8, text: pick(['BONK!', 'CLANG!', 'WHAM!']), col: RED, size: 22 });
+  if (c === player) { shake = 7; beep(90, .14, 'sawtooth', .08, -40); say(c, pick(c.ch.bonk)); }
+  else if (c.pid) say(c, pick(c.ch.bonk));
+  else if (Math.random() < .6) say(c, pick(c.ch.bonk));
+}
+// a cart that just grabbed from a shelf has to leave before it can grab from it again (no camping)
+function canGrab(c, s) { return c.last !== s || Math.hypot(c.x - c.lx, c.y - c.ly) > 70; }
+function alarm() { beep(880, .15, 'square', .05); setTimeout(() => beep(660, .15, 'square', .05), 180); setTimeout(() => beep(880, .15, 'square', .05), 360); }
+function clang() { beep(70, .5, 'sawtooth', .12, -30); beep(1800, .25, 'square', .03, -900); beep(240, .3, 'square', .05, -120); }
+function makeShutters() {
+  const n = Math.min(4, 2 + level), order = [0, 1, 2, 3].sort(() => Math.random() - .5);   // more shutters on later levels
+  return SHUT_DEF.map((d, i) => { const k = order.indexOf(i); return { ...d, at: k < n ? 30 - 7 * k : null, warn: false, p: 0, closed: false }; });
+}
+function openBounds() {
+  const b = { x0: 0, x1: W, y0: 0, y1: H };
+  for (const z of shutters) if (z.closed) {
+    if (z.nx > 0) b.x0 = Math.max(b.x0, z.x + z.w); if (z.nx < 0) b.x1 = Math.min(b.x1, z.x);
+    if (z.ny > 0) b.y0 = Math.max(b.y0, z.y + z.h); if (z.ny < 0) b.y1 = Math.min(b.y1, z.y);
+  }
+  return b;
+}
+function updateShutters(dt) {
+  for (const z of shutters) {
+    if (z.at === null || z.closed) continue;
+    if (!z.warn && tl <= z.at + 3) {
+      z.warn = true; alarm();
+      popups.push({ x: -1, y: -1, t: 1.8, text: 'STEEL SHUTTER: ' + z.label + '!', col: RED, size: 34, screen: true });
+    }
+    if (tl <= z.at) { z.p += dt / .35; if (z.p >= 1) { z.p = 1; z.closed = true; closeShutter(z); } }
+  }
+}
+function closeShutter(z) {
+  let lost = 0;
+  for (const s of shelves) {
+    const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    if (s.stock > 0 && cx > z.x && cx < z.x + z.w && cy > z.y && cy < z.y + z.h) { lost += s.stock; s.stock = 0; }
+  }
+  BND = openBounds();
+  for (const c of carts) if (c.x < BND.x0 + R || c.x > BND.x1 - R || c.y < BND.y0 + R || c.y > BND.y1 - R) {
+    c.vx += z.nx * 320; c.vy += z.ny * 320; say(c, pick(c.ch.bonk), true);       // shoved out by the shutter
+  }
+  shake = Math.max(shake, 12); clang();
+  popups.push({ x: -1, y: -1, t: 2, text: lost ? `${lost} OATS LOCKED BEHIND STEEL!` : z.label + ' SEALED.', col: RED, size: 36, screen: true });
+}
+function kaching() { beep(1320, .05, 'square', .05); setTimeout(() => beep(1760, .25, 'triangle', .07), 70); setTimeout(() => beep(2640, .15, 'triangle', .04), 140); }
+function bankIt(c) {
+  const n = c.oats, b = bonusFor(n);
+  c.bank += n + b; c.oats = 0; c.scan = 0;
+  popups.push({ x: c.x, y: c.y - 34, t: 1.4, text: `BANKED ${n}!` + (b ? ` +${b} HAUL BONUS` : ''), col: b ? MUSTARD : MINT, size: c === player ? (b ? 30 : 26) : 18 });
+  if (c === player) { kaching(); shake = b ? 6 : 3; if (b) popups.push({ x: -1, y: -1, t: 1.4, text: b === 2 ? 'MEGA HAUL! +2' : 'BIG HAUL! +1', col: MUSTARD, size: 46, screen: true, sy: 200 }); }
+  else beep(1100, .06, 'square', .03);
+  if (b) say(c, pick(c.ch.grab), true);
+}
+function updateWeather(dt) {
+  if (!weather && !weatherDone && roundT >= weatherAt) {
+    weather = { k: Math.floor(Math.random() * WEATHER.length), t: 12 };
+    const w = WEATHER[weather.k];
+    popups.push({ x: -1, y: -1, t: 2.4, text: w.name + '!', col: RED, size: 52, screen: true, sy: 220 });
+    popups.push({ x: -1, y: -1, t: 2.4, text: w.sub, col: CREAM, size: 24, screen: true, sy: 272 });
+    alarm();
+  } else if (weather && (weather.t -= dt) <= 0) {
+    weather = null; weatherDone = true;
+    popups.push({ x: -1, y: -1, t: 1.4, text: 'THE WEATHER CLEARS.', col: MINT, size: 30, screen: true, sy: 220 });
+  }
+}
+function chime() { beep(784, .3, 'sine', .08); setTimeout(() => beep(659, .3, 'sine', .08), 220); setTimeout(() => beep(523, .5, 'sine', .08), 440); }
+// ram a cart hard enough and a box of oats flies out of it
+function steal(att, vic, nx, ny) {
+  if (vic.oats <= 0 || vic.stealCool > 0) return;
+  vic.oats--; vic.stealCool = 1.5;
+  loose.push({ x: vic.x + nx * 18, y: vic.y + ny * 18, vx: nx * 230 + rand(-70, 70), vy: ny * 230 + rand(-70, 70), rot: rand(0, 6), age: 0, from: vic });
+  popups.push({ x: vic.x, y: vic.y - 30, t: 1.1, text: 'STOLEN!', col: RED, size: vic === player || att === player ? 30 : 22 });
+  say(vic, pick(vic.ch.salty), true);
+  if (vic === player) { shake = 9; beep(180, .3, 'sawtooth', .08, -120); }
+  else if (att === player) beep(520, .12, 'square', .06, 260);
+}
+// the very last box on the shelves: slow-mo, zoom, store chime
+function lastBox(c) {
+  slowT = SLOW; slowC = c;
+  popups.push({ x: -1, y: -1, t: 2.2, text: 'THE LAST BOX ON EARTH!', col: RED, size: 50, screen: true });
+  say(c, pick(c.ch.grab), true); chime();
+}
+function aiPseudo(c) {
+  if (c.oats >= 3 || (c.oats > 0 && stockTotal() === 0 && !loose.length)) {   // loaded: go cash in
+    let bp = PADS[0]; for (const p of PADS) if (Math.hypot(p.x - c.x, p.y - c.y) < Math.hypot(bp.x - c.x, bp.y - c.y)) bp = p;
+    return { x: bp.x - 8, y: bp.y - 8, w: 16, h: 16, stock: 1, dyn: true, pad: true };
+  }
+  let best = null, bd = 1e9;
+  for (const b of loose) { const d = Math.hypot(b.x - c.x, b.y - c.y); if (d < bd) { bd = d; best = { x: b.x - 6, y: b.y - 6, w: 12, h: 12, stock: 1, dyn: true }; } }
+  if (best && (bd < 260 || stockTotal() === 0)) return best;
+  if (stockTotal() === 0) {                          // last call: hunt whoever has the most oats
+    const v = carts.filter(o => o !== c && o.oats > 0).sort((a, b) => b.oats - a.oats)[0];
+    if (v) return { x: v.x, y: v.y, w: 0, h: 0, stock: 1, dyn: true };
+  }
+  return null;
+}
+
+// ---------- AI rivals ----------
+function ai(c, dt) {
+  c.think -= dt;
+  const ps = aiPseudo(c);
+  if (ps) c.tgt = ps;
+  else if (!c.tgt || c.tgt.dyn || c.tgt.stock <= 0 || c.think <= 0) {
+    let best = null, bd = 1e9;
+    for (const s of shelves) {
+      if (s.stock <= 0) continue;
+      const d = distToRect(c.x, c.y, s) + rand(0, 220 / LV().smart) + (canGrab(c, s) ? 0 : 500);   // later levels pick smarter targets
+      if (d < bd) { bd = d; best = s; }
+    }
+    c.tgt = best; c.think = rand(2, 4);
+  }
+  if (!c.tgt) return;
+  const t = c.tgt;
+  const px = clamp(c.x, t.x, t.x + t.w), py = clamp(c.y, t.y, t.y + t.h);
+  const want = Math.atan2(py - c.y, px - c.x);
+  let ang = want;
+  if (distToRect(c.x, c.y, t) > 70) {       // close to the target, stop dodging and just go
+    for (const off of [0, .5, -.5, 1, -1, 1.6, -1.6]) {
+      const a = want + off;
+      if (!blocked(c.x + Math.cos(a) * 55, c.y + Math.sin(a) * 55, t)) { ang = a; break; }
+    }
+  }
+  if (c.detourT > 0) { c.detourT -= dt; ang = c.detourA; }
+  const turn = 3.2 * c.ch.turn * dt;
+  c.a += clamp(wrap(ang - c.a), -turn, turn);
+  const sp = Math.hypot(c.vx, c.vy), near = distToRect(c.x, c.y, t) < 70;
+  c.aiBrake = !!(t.pad && distToRect(c.x, c.y, t) < 30);
+  c.pushT -= dt;
+  if (c.pushT <= 0) {
+    const hold = t.pad ? (near && sp > 60) : (near && sp > 190 && !t.dyn);
+    if (!hold) push(c);
+    c.pushT = rand(.28, .5) / (c.ch.ai * LV().ai);
+  }
+  c.stuck = sp < 25 ? c.stuck + dt : 0;
+  if (c.stuck > .8) { c.detourA = c.a + Math.PI + rand(-1.2, 1.2); c.detourT = .6; c.stuck = 0; c.think = 0; }   // back out and try another way
+}
+
+// ---------- update ----------
+function updateCamera(dt) {
+  if (!player) return;
+  const lx = clamp(player.x + player.vx * .3 - VW / 2, 0, W - VW), ly = clamp(player.y + player.vy * .3 - VH / 2, 0, H - VH);
+  const k = 1 - Math.exp(-5 * dt);
+  camX += (lx - camX) * k; camY += (ly - camY) * k;
+}
+function update(dt) {
+  if (state === 'countdown') {
+    cd -= dt; updateCamera(dt);
+    const n = Math.ceil(cd);
+    if (n !== lastTick && n >= 1) { lastTick = n; beep(330, .1, 'triangle', .06); }
+    if (cd <= 0 && lastTick !== 0) { lastTick = 0; beep(660, .25, 'triangle', .08, 300); }
+    if (cd <= -.5) state = 'play';
+    return;
+  }
+  if (state !== 'play') { popups = popups.filter(p => (p.t -= dt) > 0); return; }
+
+  tl -= dt; roundT += dt;
+  updateShutters(dt);
+  updateWeather(dt);
+  if (tl <= 0) { tl = 0; finish("TIME'S UP! The store is closing."); return; }
+  if (stockTotal() === 0 && !lastCall && slowT <= 0) {
+    lastCall = true; endTimer = carts.some(c => c.oats > 0) || loose.length ? 9 : 2;
+    popups.push({ x: -1, y: -1, t: 2.4, text: 'LAST CALL! RAM CARTS TO STEAL OATS!', col: RED, size: 34, screen: true }); chime();
+  }
+  if (endTimer > 0 && (endTimer -= dt) <= 0) { finish('LAST CALL! The doors are closing.'); return; }
+
+  if (player) {
+    if (keys.ArrowLeft || keys.KeyA) player.a -= 3.2 * player.ch.turn * dt;
+    if (keys.ArrowRight || keys.KeyD) player.a += 3.2 * player.ch.turn * dt;
+  }
+  const myBrake = keys.ArrowDown || keys.KeyS;
+
+  for (const c of carts) {
+    if (!c.pid) ai(c, dt);
+    else if (c !== player && inputs[c.pid]) c.a = inputs[c.pid].a;
+    const braking = c === player ? myBrake : c.pid ? !!(inputs[c.pid] && inputs[c.pid].b) : c.aiBrake;
+    const hx = Math.cos(c.a), hy = Math.sin(c.a);
+    let fwd = c.vx * hx + c.vy * hy;
+    let lx = c.vx - hx * fwd, ly = c.vy - hy * fwd;
+    const slip = Math.hypot(lx, ly);
+    const g = Math.exp(-c.ch.grip * WM().grip * dt);
+    lx *= g; ly *= g;
+    fwd *= Math.exp(-(braking ? 4 : .9) * (WM().grip < 1 ? .45 : 1) * dt);
+    c.vx = hx * fwd + lx; c.vy = hy * fwd + ly;
+    c.x += c.vx * dt; c.y += c.vy * dt;
+    c.cool -= dt; c.bubT -= dt; c.bonkCool -= dt; c.skid -= dt; c.stealCool -= dt;
+    if (slip > 55 && c.skid <= 0 && decals.length < 260) {     // drift skid marks
+      c.skid = .05; decals.push({ x: c.x, y: c.y, dx: c.vx, dy: c.vy, t: 4 });
+    }
+    let imp = 0;
+    if (c.x < BND.x0 + R) { c.x = BND.x0 + R; imp = Math.max(imp, -c.vx); c.vx = Math.abs(c.vx) * .35; }
+    if (c.x > BND.x1 - R) { c.x = BND.x1 - R; imp = Math.max(imp, c.vx); c.vx = -Math.abs(c.vx) * .35; }
+    if (c.y < BND.y0 + R) { c.y = BND.y0 + R; imp = Math.max(imp, -c.vy); c.vy = Math.abs(c.vy) * .35; }
+    if (c.y > BND.y1 - R) { c.y = BND.y1 - R; imp = Math.max(imp, c.vy); c.vy = -Math.abs(c.vy) * .35; }
+    for (const o of obstacles()) imp = Math.max(imp, collideRect(c, o));
+    onBonk(c, imp);
+  }
+  for (let i = 0; i < carts.length; i++) for (let j = i + 1; j < carts.length; j++) {
+    const a = carts[i], b = carts[j];
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+    if (d < 2 * R && d > 0) {
+      const nx = dx / d, ny = dy / d, ov = 2 * R - d;
+      a.x -= nx * ov / 2; a.y -= ny * ov / 2; b.x += nx * ov / 2; b.y += ny * ov / 2;
+      const rel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+      if (rel > 0) {
+        const sa = a.vx * nx + a.vy * ny, sb = -(b.vx * nx + b.vy * ny);
+        a.vx -= rel * nx * .9; a.vy -= rel * ny * .9; b.vx += rel * nx * .9; b.vy += rel * ny * .9;
+        if (rel > 140) { if (a === player || b === player) { shake = 5; beep(120, .08, 'square', .06, -30); } onBonk(a, rel); onBonk(b, rel); }
+        if (rel > 170) { if (sa >= sb) steal(a, b, nx, ny); else steal(b, a, -nx, -ny); }
+      }
+    }
+  }
+  for (const b of loose) {
+    b.age += dt; b.x += b.vx * dt; b.y += b.vy * dt;
+    const f = Math.exp(-2.2 * dt); b.vx *= f; b.vy *= f; b.rot += Math.hypot(b.vx, b.vy) * dt * .02;
+    if (b.x < BND.x0 + R) { b.x = BND.x0 + R; b.vx = Math.abs(b.vx) * .5; } if (b.x > BND.x1 - R) { b.x = BND.x1 - R; b.vx = -Math.abs(b.vx) * .5; }
+    if (b.y < BND.y0 + R) { b.y = BND.y0 + R; b.vy = Math.abs(b.vy) * .5; } if (b.y > BND.y1 - R) { b.y = BND.y1 - R; b.vy = -Math.abs(b.vy) * .5; }
+    for (const o of obstacles()) collideRect(b, o);
+  }
+  for (const c of carts) for (let i = loose.length - 1; i >= 0; i--) {
+    const b = loose[i];
+    if (b.age < .3 || (c === b.from && b.age < 1.2) || Math.hypot(c.x - b.x, c.y - b.y) > R + 14) continue;
+    loose.splice(i, 1); c.oats++;
+    popups.push({ x: c.x, y: c.y - 26, t: 1.1, text: 'SNATCHED!', col: MUSTARD, size: c === player ? 28 : 20 });
+    say(c, pick(c.ch.grab), true);
+    if (c === player) { shake = 4; beep(660, .14, 'triangle', .09, 420); beep(1200, .2, 'square', .03, -200); } else beep(300, .08, 'triangle', .04);
+  }
+  for (const c of carts) {
+    if (c.cool > 0) continue;
+    for (const s of shelves) {                      // drive-by grab: just pass within the dashed zone, no crash needed
+      if (s.stock > 0 && distToRect(c.x, c.y, s) < GZ && canGrab(c, s)) {
+        s.stock--; c.oats++; c.cool = 2; c.last = s; c.lx = c.x; c.ly = c.y;
+        if (stockTotal() === 0) lastBox(c);
+        popups.push({ x: c.x, y: c.y - 26, t: 1.1, text: '+1 OATS!', col: MUSTARD, size: c.isPlayer ? 28 : 20 });
+        say(c, pick(c.ch.grab), true);
+        if (c === player) { shake = 4; beep(660, .14, 'triangle', .09, 420); beep(1200, .2, 'square', .03, -200); } else beep(300, .08, 'triangle', .04);
+        const other = carts.filter(o => o !== c && Math.random() < .45);
+        if (other.length) { const o = pick(other); say(o, pick(o.ch.salty)); }
+        if (stockTotal() === 3 || stockTotal() === 1) popups.push({ x: -1, y: -1, t: 1.6, text: `ONLY ${stockTotal()} LEFT!!`, col: RED, size: 40, screen: true });
+        break;
+      }
+    }
+  }
+  for (const c of carts) {                         // self-checkout: linger on a pad to bank
+    const pad = PADS.find(p => Math.hypot(c.x - p.x, c.y - p.y) < p.r + 6);
+    if (pad && c.oats > 0) { c.scan += dt; if (c.scan >= SCAN) bankIt(c); } else c.scan = 0;
+  }
+  popups = popups.filter(p => (p.t -= dt) > 0);
+  decals.forEach(d => d.t -= dt); decals = decals.filter(d => d.t > 0);
+  shake = Math.max(0, shake - 30 * dt);
+  updateCamera(dt);
+}
+function finish(reason) {
+  if (state !== 'play') return;
+  state = 'end'; endReason = reason; lockUntil = performance.now() + 1500;
+  const hum = carts.filter(c => c.pid), bots = carts.filter(c => !c.pid);
+  const bestH = Math.max(0, ...hum.map(tot)), bestAI = Math.max(0, ...bots.map(tot));
+  won = bestH > 0 && bestH >= bestAI;
+  endBeep();
+}
+
+// ---------- drawing helpers (flat, thick-outlined, slightly wonky) ----------
+function wobPath(x, y, w, h, seed, j = 1.6) {
+  const p = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map((q, i) =>
+    [q[0] + (fr(seed + i * 3.1) - .5) * 2 * j, q[1] + (fr(seed + i * 7.7 + 1) - .5) * 2 * j]);
+  ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+  for (let i = 1; i < 4; i++) ctx.lineTo(p[i][0], p[i][1]);
+  ctx.closePath();
+}
+function box(x, y, w, h, fill, seed = 1, lw = 3, shadow = 0, j = 1.6) {
+  ctx.lineJoin = 'round';
+  if (shadow) { ctx.fillStyle = INK; wobPath(x + shadow, y + shadow, w, h, seed, j); ctx.fill(); }
+  wobPath(x, y, w, h, seed, j); ctx.fillStyle = fill; ctx.fill();
+  ctx.lineWidth = lw; ctx.strokeStyle = INK; ctx.stroke();
+}
+function T(s, x, y, size, fill, font = 'ui', align = 'center', stroke = null, sw = 5) {
+  ctx.font = `${size}px ${F[font]}`; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  if (stroke) { ctx.lineWidth = sw; ctx.strokeStyle = stroke; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = fill; ctx.fillText(s, x, y);
+}
+function emoji(s, x, y, size, align = 'center') {
+  ctx.font = `${size}px sans-serif`; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillStyle = INK; ctx.fillText(s, x, y);
+}
+function circle(x, y, r, fill, lw = 3) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = lw; ctx.strokeStyle = INK; ctx.stroke();
+}
+function bubble(text, x, y, tipX, tipY) {   // comic speech bubble
+  ctx.font = `17px ${F.hand}`;
+  const w = ctx.measureText(text).width + 20, h = 28;
+  const bx = x - w / 2, by = y - h / 2;
+  ctx.fillStyle = INK; wobPath(bx + 3, by + 3, w, h, 5); ctx.fill();
+  wobPath(bx, by, w, h, 5); ctx.fillStyle = CREAM; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = INK; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(tipX - 6, by + h - 1); ctx.lineTo(tipX, tipY); ctx.lineTo(tipX + 8, by + h - 1); ctx.fillStyle = CREAM; ctx.fill(); ctx.stroke();
+  ctx.fillStyle = CREAM; ctx.fillRect(tipX - 5, by + h - 3, 12, 4);
+  T(text, x, y + 1, 17, INK, 'hand');
+}
+function star(cx, cy, r1, r2, n, rot, fill) {
+  ctx.beginPath();
+  for (let i = 0; i < n * 2; i++) { const a = rot + i * Math.PI / n, r = i % 2 ? r2 : r1; ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
+}
+function oatBox(x, y, rot, s) {   // a flying box of steel-cut oats
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s);
+  box(-13, -18, 26, 36, RED, x + y, 2.5, 3, .8);
+  ctx.fillStyle = MUSTARD; ctx.fillRect(-11, -6, 22, 12); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.strokeRect(-11, -6, 22, 12);
+  T('OATS', 0, 1, 10, INK, 'ui');
+  ctx.restore();
+}
+
+function productsFor(d) {
+  const cols = { bread: [MUSTARD, '#C9915A', CREAM], fruit: [RED, MUSTARD, '#7FA05E'], dairy: [CREAM, BLUE, MUSTARD],
+    frozen: [CREAM, '#6FB7D6', RED], cereal: [RED, MUSTARD, '#6FB7D6', CREAM], flakes: [MUSTARD, '#D98BB8', CREAM] }[d.kind];
+  for (let i = 0; i + 14 < d.w; i += 15) {
+    const c = cols[Math.floor(fr(d.seed * 9 + i) * cols.length)], hh = 9 + fr(d.seed + i) * 4;
+    ctx.fillStyle = c; ctx.fillRect(d.x + 6 + i, d.y + 4, 11, hh); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(d.x + 6 + i, d.y + 4, 11, hh);
+    const c2 = cols[Math.floor(fr(d.seed * 5 + i + 3) * cols.length)];
+    ctx.fillStyle = c2; ctx.fillRect(d.x + 6 + i, d.y + d.h - 16, 11, 12); ctx.strokeRect(d.x + 6 + i, d.y + d.h - 16, 11, 12);
+  }
+}
+
+function drawStore() {
+  ctx.fillStyle = BEIGE; ctx.fillRect(0, 0, W, H);                       // beige tiled floor
+  for (let gx = 0; gx < W; gx += 40) for (let gy = 0; gy < H; gy += 40) if (((gx + gy) / 40) % 2) { ctx.fillStyle = TILE2; ctx.fillRect(gx, gy, 40, 40); }
+  ctx.fillStyle = BLUE; ctx.globalAlpha = .55; ctx.fillRect(560, 232, 310, 76); ctx.globalAlpha = 1;   // freezer floor
+  ctx.lineCap = 'round';                                                  // skid marks
+  for (const d of decals) {
+    const s = Math.hypot(d.dx, d.dy) || 1; ctx.globalAlpha = Math.min(1, d.t / 2) * .6;
+    ctx.strokeStyle = '#B79D6B'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - d.dx / s * 7, d.y - d.dy / s * 7); ctx.stroke();
+  }
+  ctx.globalAlpha = 1; ctx.lineCap = 'butt';
+  ctx.globalAlpha = .22; T('AISLE 1', 480, 195, 30, INK, 'title'); T('AISLE 2', 480, 315, 30, INK, 'title'); T('AISLE 3', 480, 435, 30, INK, 'title'); ctx.globalAlpha = 1;
+  for (const d of decor) {
+    if (d.kind === 'checkout') {
+      box(d.x, d.y, d.w, d.h, INK, d.seed, 3, 0);
+      ctx.fillStyle = STEEL; ctx.fillRect(d.x + 8, d.y + 6, d.w - 16, 8);
+      T(d.label, d.x + d.w / 2, d.y + 26, 13, CREAM, 'ui');
+    } else {
+      box(d.x, d.y, d.w, d.h, d.col, d.seed, 3, 4);
+      productsFor(d);
+      const lw = Math.min(d.w - 40, d.label.length * 9 + 22);
+      box(d.x + d.w / 2 - lw / 2, d.y + 12, lw, 18, CREAM, d.seed + 40, 2.5, 0, .9);
+      T(d.label, d.x + d.w / 2, d.y + 22, 13, INK, 'ui');
+    }
+  }
+  const pulse = 1 + .08 * Math.sin(clock * 6);                            // oat shelves: starburst + visible box slots
+  for (const s of shelves) {
+    const has = s.stock > 0, cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    if (has) {                                                              // dashed grab zone + starburst
+      ctx.setLineDash([8, 6]); ctx.lineWidth = 2.5; ctx.strokeStyle = RED;
+      wobPath(s.x - GZ, s.y - GZ, s.w + 2 * GZ, s.h + 2 * GZ, s.x + s.y + 3, 1.2); ctx.stroke(); ctx.setLineDash([]);
+      star(cx, cy, 62 * pulse, 38, 12, clock * .4, MUSTARD);
+    }
+    box(s.x - 3, s.y - 3, s.w + 6, s.h + 6, has ? RED : STEEL, s.x + s.y, 3.5, 4, 1.2);
+    for (let i = 0; i < STOCK; i++) {
+      const sx = s.vert ? s.x + 3 : s.x + 4 + i * 26, sy = s.vert ? s.y + 4 + i * 32 : s.y + 4;
+      const sw = s.vert ? 20 : 22, sh = s.vert ? 26 : 20;
+      if (i < s.stock) { ctx.fillStyle = CREAM; ctx.fillRect(sx, sy, sw, sh); ctx.fillStyle = MUSTARD; ctx.fillRect(sx, sy + sh / 2 - 3, sw, 6); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.strokeRect(sx, sy, sw, sh); }
+      else { ctx.setLineDash([3, 3]); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(sx, sy, sw, sh); ctx.setLineDash([]); }
+    }
+    box(s.lx - 56, s.ly - 17, 112, 34, has ? CREAM : STEEL, s.x * 3 + 7, 3, 3, 1.2);
+    T(has ? 'STEEL CUT OATS' : 'OUT OF OATS :(', s.lx, s.ly - 5, 11, has ? RED : INK, 'ui');
+    T(has ? `${s.stock} LEFT!` : 'SOLD OUT', s.lx, s.ly + 8, 12, INK, 'title');
+  }
+  for (const p of PADS) {                          // self-checkout pads
+    box(p.x - 46, p.y + p.r + 6, 92, 20, INK, p.x + 9, 2.5, 3, .8);
+    T('SELF-CHECKOUT', p.x, p.y + p.r + 16, 11, CREAM, 'ui');
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fillStyle = MINT; ctx.fill(); ctx.lineWidth = 3.5; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.setLineDash([6, 5]); ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 7 + Math.sin(clock * 5) * 2, 0, 7); ctx.lineWidth = 2.5; ctx.stroke(); ctx.setLineDash([]);
+    T('BANK', p.x, p.y + 1, 15, INK, 'title');
+  }
+  drawShutters();
+  ctx.lineWidth = 8; ctx.strokeStyle = INK; ctx.strokeRect(0, 0, W, H);   // store walls
+}
+
+function shutRect(z) {               // the part of a shutter that has come down so far
+  const p = z.closed ? 1 : z.p;
+  if (z.nx > 0) return [z.x, z.y, z.w * p, z.h];
+  if (z.nx < 0) return [z.x + z.w * (1 - p), z.y, z.w * p, z.h];
+  if (z.ny > 0) return [z.x, z.y, z.w, z.h * p];
+  return [z.x, z.y + z.h * (1 - p), z.w, z.h * p];
+}
+function drawShutters() {
+  for (const z of shutters) {
+    if (z.at === null) continue;
+    if (z.warn && !z.closed && z.p <= 0) {                  // warning: flashing floor + countdown
+      ctx.globalAlpha = ((clock * 6) | 0) % 2 ? .38 : .16; ctx.fillStyle = RED; ctx.fillRect(z.x, z.y, z.w, z.h); ctx.globalAlpha = 1;
+      ctx.setLineDash([12, 8]); ctx.lineWidth = 4; ctx.strokeStyle = INK; ctx.strokeRect(z.x + 6, z.y + 6, z.w - 12, z.h - 12); ctx.setLineDash([]);
+      T('SHUTTER IN ' + Math.max(1, Math.ceil(tl - z.at)), z.x + z.w / 2, z.y + z.h / 2, 26, CREAM, 'title', 'center', INK, 6);
+    }
+    if (!z.closed && z.p <= 0) continue;
+    const [x, y, w, h] = shutRect(z);
+    ctx.fillStyle = STEEL; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = STEELD; ctx.lineWidth = 3; ctx.beginPath();            // corrugated slats
+    if (z.nx) for (let xx = x + 6; xx < x + w; xx += 12) { ctx.moveTo(xx, y); ctx.lineTo(xx, y + h); }
+    else for (let yy = y + 6; yy < y + h; yy += 12) { ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); }
+    ctx.stroke();
+    const band = z.nx > 0 ? [x + w - 12, y, 12, h] : z.nx < 0 ? [x, y, 12, h] : z.ny > 0 ? [x, y + h - 12, w, 12] : [x, y, w, 12];
+    ctx.save(); ctx.beginPath(); ctx.rect(...band); ctx.clip();               // hazard stripes on the leading edge
+    ctx.fillStyle = MUSTARD; ctx.fillRect(...band);
+    ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.beginPath();
+    for (let d = -H; d < W + H; d += 18) { ctx.moveTo(d, 0); ctx.lineTo(d + H, H); }
+    ctx.stroke(); ctx.restore();
+    ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.strokeRect(...band);
+    if (z.closed) { T(z.label, z.x + z.w / 2, z.y + z.h / 2 - 12, 20, CREAM, 'title', 'center', INK, 5); T('CLOSED', z.x + z.w / 2, z.y + z.h / 2 + 14, 20, MUSTARD, 'title', 'center', INK, 5); }
+  }
+}
+// what you are hauling: a visible pile, and sparks + HEAVY once it gets silly
+function drawLoad(c) {
+  if (c.scan > 0) {                                  // scanning ring while parked on a pad
+    ctx.beginPath(); ctx.arc(c.x, c.y, 26, -Math.PI / 2, -Math.PI / 2 + 6.283 * Math.min(1, c.scan / SCAN));
+    ctx.lineWidth = 5; ctx.strokeStyle = MINT; ctx.stroke(); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.stroke();
+  }
+  if (c === player && c.oats >= 2) {                 // the greed meter: what banking right now would pay
+    const b = bonusFor(c.oats);
+    T(`HAUL ${c.oats}` + (b ? ` (+${b})` : ''), c.x, c.y - 68, 15, b ? MUSTARD : CREAM, 'title', 'center', INK, 4);
+  }
+  const n = Math.min(c.oats, 6);
+  for (let i = 0; i < n; i++) {
+    const bx = c.x + 10 + (i % 2) * 9, by = c.y - 10 - Math.floor(i / 2) * 8;
+    ctx.fillStyle = RED; ctx.fillRect(bx, by, 8, 10); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(bx, by, 8, 10);
+  }
+  if (c.oats < 4) return;
+  if (Math.hypot(c.vx, c.vy) > 50) {
+    ctx.strokeStyle = MUSTARD; ctx.lineWidth = 2.5; ctx.beginPath();
+    const back = Math.atan2(-c.vy, -c.vx);
+    for (let i = 0; i < 3; i++) { const a = back + rand(-.6, .6), r1 = 18 + rand(6, 14); ctx.moveTo(c.x + Math.cos(a) * 18, c.y + Math.sin(a) * 18); ctx.lineTo(c.x + Math.cos(a) * r1, c.y + Math.sin(a) * r1); }
+    ctx.stroke();
+  }
+  if (c !== player) T('HEAVY', c.x, c.y - 30, 13, RED, 'title', 'center', INK, 4);   // your own HAUL counter already says it
+}
+function drawCartSprite(x, y, a, ch, scale, isPlayer) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
+  ctx.fillStyle = INK; ctx.globalAlpha = .25; ctx.beginPath(); ctx.ellipse(4, 6, 22, 15, 0, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.rotate(a);
+  for (const [wx, wy] of [[-11, -12], [-11, 12], [11, -12], [11, 12]]) circle(wx, wy, 3.6, INK, 1);
+  box(-16, -11, 32, 22, STEEL, 3, 2.8, 0, .6);                            // steel basket
+  ctx.strokeStyle = STEELD; ctx.lineWidth = 1.6; ctx.beginPath();
+  for (let i = -8; i <= 8; i += 8) { ctx.moveTo(i, -9); ctx.lineTo(i, 9); } ctx.moveTo(-14, 0); ctx.lineTo(14, 0); ctx.stroke();
+  ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-16, -8); ctx.lineTo(-24, -8); ctx.lineTo(-24, 8); ctx.lineTo(-16, 8); ctx.stroke();
+  ctx.fillStyle = ch.color; ctx.fillRect(-16, -11, 6, 22); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.strokeRect(-16, -11, 6, 22);
+  ctx.restore();
+  const rx = x - Math.cos(a) * 4 * scale, ry = y - Math.sin(a) * 4 * scale;
+  circle(rx, ry - 2 * scale, 11 * scale, ch.color, 3);
+  emoji(ch.emoji, rx, ry - scale, Math.round(15 * scale));
+  if (isPlayer) { ctx.beginPath(); ctx.arc(x, y, 24 * scale, 0, 7); ctx.lineWidth = 3.5; ctx.strokeStyle = MUSTARD; ctx.setLineDash([7, 5]); ctx.stroke(); ctx.setLineDash([]); }
+}
+function drawCart(c) {
+  drawCartSprite(c.x, c.y, c.a, c.ch, 1, c === player);
+  drawLoad(c);
+  if (c === player) { box(c.x - 20, c.y - 42, 40, 16, RED, 3, 2.5, 0, .6); T('YOU', c.x, c.y - 34, 12, CREAM, 'ui'); }
+  else { box(c.x - 30, c.y + 20, 60, 15, c.pid ? MUSTARD : CREAM, c.x, 2, 0, .5); T((c.pid ? 'P ' : '') + c.ch.name.split(' ').pop(), c.x, c.y + 28, 11, INK, 'ui'); }
+  if (c.bubT > 0 && c.bub) bubble(c.bub, clamp(c.x, camX + 110, camX + VW - 110), c.y - 62, c.x, c.y - 24);
+}
+function drawGuide() {   // first few seconds: arrow on your cart pointing at the nearest oats
+  const toPad = player.oats >= 3;                  // loaded up? the arrow points at the bank instead
+  if (state !== 'play' || (roundT > 5 && !toPad)) return;
+  let best = null, bd = 1e9;
+  if (toPad) for (const p of PADS) { const d = Math.hypot(p.x - player.x, p.y - player.y); if (d < bd) { bd = d; best = { x: p.x, y: p.y, w: 0, h: 0 }; } }
+  else for (const s of shelves) if (s.stock > 0) { const d = distToRect(player.x, player.y, s); if (d < bd) { bd = d; best = s; } }
+  if (!best || (toPad && bd < 40)) return;
+  const a = Math.atan2(best.y + best.h / 2 - player.y, best.x + best.w / 2 - player.x), o = 38 + Math.sin(clock * 10) * 3;
+  ctx.save(); ctx.translate(player.x + Math.cos(a) * o, player.y + Math.sin(a) * o); ctx.rotate(a);
+  ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -11); ctx.lineTo(-3, 0); ctx.lineTo(-8, 11); ctx.closePath();
+  ctx.fillStyle = MUSTARD; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
+}
+
+function drawHud() {
+  ctx.fillStyle = CREAM; ctx.fillRect(0, 0, W, HUD); ctx.fillStyle = INK; ctx.fillRect(0, HUD - 4, W, 4);
+  const low = state === 'play' && (tl < 10 || endTimer > 0) && ((clock * 4) | 0) % 2, lc = endTimer > 0;
+  box(10, 6, 108, 34, low ? RED : MUSTARD, 21, 3, 3, 1);
+  T(lc ? 'LAST' : 'TIME', 38, 23, 12, INK, 'ui'); T(String(Math.ceil(Math.max(0, lc ? endTimer : tl))), 88, 24, 24, low ? CREAM : INK, 'title');
+  const left = stockTotal() + loose.length;
+  box(140, 6, 244, 34, left <= 3 ? RED : MINT, 22, 3, 3, 1);
+  T('OATS LEFT IN STORE:', 252, 23, 14, left <= 3 ? CREAM : INK, 'ui'); T(String(left), 355, 24, 24, left <= 3 ? CREAM : INK, 'title');
+  box(396, 6, 74, 34, CREAM, 23, 3, 3, 1); T('LV ' + (level + 1), 433, 24, 22, RED, 'title');
+  let x = W - 10;
+  for (const c of carts.slice().reverse()) {
+    const w = 66;
+    box(x - w, 6, w, 34, c === player ? MUSTARD : c.pid ? BLUE : CREAM, 30 + c.oats, c === player ? 3.5 : 2.5, 3, 1);
+    emoji(c.ch.emoji, x - w + 20, 24, 20); T(String(tot(c)), x - w + 48, 24, 20, INK, 'title'); x -= w + 8;
+  }
+}
+function drawArrows() {   // POV helper: where are the oats when they're off-screen?
+  if (state !== 'play' && state !== 'countdown') return;
+  const vx0 = 34, vx1 = W - 34, vy0 = HUD + 30, vy1 = HV - 34, mx = W / 2, my = (HUD + HV) / 2;
+  for (const s of shelves) {
+    if (s.stock <= 0) continue;
+    const sx = (s.x + s.w / 2 - camX) * Z, sy = HUD + (s.y + s.h / 2 - camY) * Z;
+    if (sx > vx0 && sx < vx1 && sy > vy0 && sy < vy1) continue;
+    const dx = sx - mx, dy = sy - my, k = Math.min((vx1 - mx) / Math.abs(dx || 1e-6), (vy1 - my) / Math.abs(dy || 1e-6));
+    const ax = mx + dx * k, ay = my + dy * k, ang = Math.atan2(dy, dx);
+    ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(-10, -15); ctx.lineTo(-4, 0); ctx.lineTo(-10, 15); ctx.closePath();
+    ctx.fillStyle = RED; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
+    T('x' + s.stock, ax - Math.cos(ang) * 28, ay - Math.sin(ang) * 28, 16, MUSTARD, 'title', 'center', INK, 4);
+  }
+  if (!player || player.oats < 2) return;
+  for (const p of PADS) {                            // off-screen bank arrows once you are carrying
+    const sx = (p.x - camX) * Z, sy = HUD + (p.y - camY) * Z;
+    if (sx > vx0 && sx < vx1 && sy > vy0 && sy < vy1) continue;
+    const dx = sx - mx, dy = sy - my, k = Math.min((vx1 - mx) / Math.abs(dx || 1e-6), (vy1 - my) / Math.abs(dy || 1e-6));
+    const ax = mx + dx * k, ay = my + dy * k, ang = Math.atan2(dy, dx);
+    ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(-10, -15); ctx.lineTo(-4, 0); ctx.lineTo(-10, 15); ctx.closePath();
+    ctx.fillStyle = MINT; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
+    T('BANK', ax - Math.cos(ang) * 32, ay - Math.sin(ang) * 32, 15, MINT, 'title', 'center', INK, 4);
+  }
+}
+function drawWeather() {
+  if (!weather || (state !== 'play' && state !== 'end')) return;
+  const w = WEATHER[weather.k];
+  ctx.save(); ctx.beginPath(); ctx.rect(0, HUD, W, HV - HUD); ctx.clip();
+  if (weather.k === 0) {                             // snow: chunky outlined flakes
+    for (let i = 0; i < 90; i++) {
+      const x = ((fr(i) * W + clock * 30 * (fr(i + 3) - .5) * 2) % W + W) % W;
+      const y = HUD + (fr(i + 7) * HV + clock * (40 + fr(i + 9) * 70)) % (HV - HUD);
+      ctx.beginPath(); ctx.arc(x, y, 2 + fr(i + 11) * 3, 0, 7); ctx.fillStyle = CREAM; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = INK; ctx.stroke();
+    }
+  } else if (weather.k === 1) {                      // heat: orange wash + rising wiggles
+    ctx.globalAlpha = .16; ctx.fillStyle = '#E8803C'; ctx.fillRect(0, HUD, W, HV - HUD); ctx.globalAlpha = .5;
+    ctx.strokeStyle = '#C84C36'; ctx.lineWidth = 2.5;
+    for (let i = 0; i < 14; i++) {
+      const x0 = fr(i + 2) * W, y0 = HV - ((clock * 50 + fr(i) * HV) % (HV - HUD));
+      ctx.beginPath(); for (let k = 0; k < 6; k++) ctx.lineTo(x0 + Math.sin(clock * 4 + k + i) * 6, y0 - k * 8); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else {                                           // rush: flashing red frame + speed lines
+    if (((clock * 5) | 0) % 2) { ctx.lineWidth = 12; ctx.strokeStyle = RED; ctx.strokeRect(6, HUD + 6, W - 12, HV - HUD - 12); }
+    ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.globalAlpha = .35;
+    for (let i = 0; i < 10; i++) { const y = HUD + fr(i + 4) * (HV - HUD), x = (clock * 900 + fr(i) * W) % (W + 200) - 100; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 70, y); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  box(10, HUD + 8, 250, 30, CREAM, 300, 3, 3, 1);
+  T(w.name + '  ' + Math.ceil(weather.t) + 's', 135, HUD + 23, 17, RED, 'title');
+}
+function drawMinimap() {    // OAT RADAR: the source of truth for where the oats are
+  if (!player) return;
+  const k = .2, mw = W * k, mh = H * k, mx = W - mw - 14, my = HV - mh - 14;
+  box(mx - 5, my - 22, mw + 10, mh + 27, CREAM, 50, 3, 3, .8);
+  T('OAT RADAR', mx + mw / 2, my - 10, 14, RED, 'ui');
+  ctx.fillStyle = BEIGE; ctx.fillRect(mx, my, mw, mh);
+  for (const d of decor) { ctx.fillStyle = d.kind === 'checkout' ? INK : (d.col || MINT); ctx.fillRect(mx + d.x * k, my + d.y * k, d.w * k, Math.max(3, d.h * k)); }
+  for (const z of shutters) if (z.closed) { ctx.fillStyle = STEELD; ctx.fillRect(mx + z.x * k, my + z.y * k, z.w * k, z.h * k); }
+  for (const p of PADS) { ctx.beginPath(); ctx.arc(mx + p.x * k, my + p.y * k, 6, 0, 7); ctx.fillStyle = MINT; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke(); }
+  let best = null, bd = 1e9;
+  for (const s of shelves) if (s.stock > 0) { const d = distToRect(player.x, player.y, s); if (d < bd) { bd = d; best = s; } }
+  if (best) {                                                           // dashed route to the nearest oats
+    ctx.setLineDash([5, 4]); ctx.lineWidth = 2; ctx.strokeStyle = RED; ctx.beginPath();
+    ctx.moveTo(mx + player.x * k, my + player.y * k); ctx.lineTo(mx + (best.x + best.w / 2) * k, my + (best.y + best.h / 2) * k); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const pl = 1 + .15 * Math.sin(clock * 6);
+  for (const s of shelves) {
+    const cx = mx + (s.x + s.w / 2) * k, cy = my + (s.y + s.h / 2) * k;
+    if (s.stock > 0) { star(cx, cy, 11 * pl, 7, 8, clock * .5, MUSTARD); T(String(s.stock), cx, cy + 1, 11, INK, 'title'); }
+    else { ctx.strokeStyle = STEELD; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx - 4, cy - 4); ctx.lineTo(cx + 4, cy + 4); ctx.moveTo(cx + 4, cy - 4); ctx.lineTo(cx - 4, cy + 4); ctx.stroke(); }
+  }
+  for (const b of loose) { ctx.fillStyle = RED; ctx.fillRect(mx + b.x * k - 3, my + b.y * k - 3, 6, 6); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(mx + b.x * k - 3, my + b.y * k - 3, 6, 6); }
+  for (const c of carts) {
+    const x = mx + c.x * k, y = my + c.y * k;
+    if (c === player) { ctx.save(); ctx.translate(x, y); ctx.rotate(c.a); ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-5, -5.5); ctx.lineTo(-5, 5.5); ctx.closePath(); ctx.fillStyle = RED; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke(); ctx.restore(); }
+    else { ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fillStyle = c.ch.color; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.stroke(); }
+  }
+  ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(mx + camX * k, my + camY * k, VW * k, VH * k);
+}
+function drawMinimapOld() {
+  const k = .15, mw = W * k, mh = H * k, mx = W - mw - 12, my = HV - mh - 12;
+  box(mx - 4, my - 4, mw + 8, mh + 8, CREAM, 50, 3, 3, .8);
+  for (const d of decor) { ctx.fillStyle = d.kind === 'checkout' ? INK : (d.col || MINT); ctx.fillRect(mx + d.x * k, my + d.y * k, d.w * k, Math.max(2, d.h * k)); }
+  for (const s of shelves) { ctx.fillStyle = s.stock > 0 ? RED : STEEL; ctx.fillRect(mx + s.x * k - 1, my + s.y * k - 1, Math.max(3, s.w * k) + 2, Math.max(3, s.h * k) + 2); }
+  for (const c of carts) { ctx.beginPath(); ctx.arc(mx + c.x * k, my + c.y * k, c.isPlayer ? 3.5 : 2.5, 0, 7); ctx.fillStyle = c.isPlayer ? MUSTARD : c.ch.color; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.stroke(); }
+  ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(mx + camX * k, my + camY * k, VW * k, VH * k);
+}
+
+// ---------- screens ----------
+function drawTitle() {
+  ctx.fillStyle = BEIGE; ctx.fillRect(0, 0, W, HV);
+  ctx.fillStyle = '#D9C594'; ctx.fillRect(0, 0, W, 262);                   // back wall of shelves
+  for (let r = 0; r < 2; r++) for (let u = 0; u < 7; u++) {
+    const x = 8 + u * 136, y = 22 + r * 108;
+    box(x, y, 128, 92, MINT, u * 3 + r, 3, 0, 1.4);
+    for (let sh = 0; sh < 2; sh++) for (let i = 0; i < 8; i++) {
+      const c = [RED, MUSTARD, CREAM, BLUE, '#C9915A'][Math.floor(fr(u * 31 + r * 7 + sh * 13 + i) * 5)];
+      ctx.fillStyle = c; ctx.fillRect(x + 8 + i * 14.5, y + 10 + sh * 40, 11, 26); ctx.lineWidth = 1.5; ctx.strokeStyle = INK; ctx.strokeRect(x + 8 + i * 14.5, y + 10 + sh * 40, 11, 26);
+    }
+  }
+  ctx.fillStyle = INK; ctx.fillRect(0, 258, W, 6);
+  for (let gx = 0; gx < W; gx += 48) for (let gy = 264; gy < HV; gy += 48) if (((gx + gy) / 48) % 2) { ctx.fillStyle = TILE2; ctx.fillRect(gx, gy, 48, 48); }
+  ctx.save(); ctx.translate(790, 112); ctx.rotate(-.12);                    // giant crooked SALE sign
+  ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-90, -70); ctx.lineTo(-60, -110); ctx.moveTo(90, -70); ctx.lineTo(120, -110); ctx.stroke();
+  box(-150, -62, 300, 124, RED, 77, 6, 7, 3);
+  box(-138, -50, 276, 100, RED, 78, 3, 0, 2);
+  T('SALE', 0, -10, 78, CREAM, 'title', 'center', INK, 9);
+  T('OATS: 0 LEFT', 0, 38, 20, MUSTARD, 'ui', 'center', INK, 5);
+  ctx.restore();
+  for (let i = 0; i < 6; i++) {                                              // flying oat boxes
+    const bx = [90, 250, 590, 660, 880, 440][i], by = [330, 290, 300, 400, 330, 255][i] + Math.sin(clock * 2 + i * 1.7) * 14;
+    oatBox(bx, by, Math.sin(clock * 1.3 + i) * .9 + i, 1 + (i % 3) * .25);
+  }
+  ctx.save(); ctx.translate(330, 150); ctx.rotate(-.045);                    // title
+  T('STEEL CUT', 5, 5, 76, RED, 'title');
+  T('STEEL CUT', 0, 0, 76, MUSTARD, 'title', 'center', INK, 12);
+  T('OATS PANIC!', 5, 82, 76, RED, 'title');
+  T('OATS PANIC!', 0, 77, 76, CREAM, 'title', 'center', INK, 12);
+  ctx.restore();
+  ctx.save(); ctx.translate(480, 312); ctx.rotate(.02);
+  box(-300, -17, 600, 34, INK, 90, 3, 0, 1.2);
+  T('THE BREAKFAST CRISIS OF THE CENTURY', 0, 1, 22, CREAM, 'ui'); ctx.restore();
+  drawCartSprite(150 + Math.sin(clock * 9) * 3, 420, Math.PI / 2 - .35, CHARS[1], 2.5, false);   // carts racing at the viewer
+  drawCartSprite(815 - Math.sin(clock * 9 + 1) * 3, 440, Math.PI / 2 + .35, CHARS[3], 2.5, false);
+  ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  for (let i = 0; i < 5; i++) { const o = ((clock * 600 + i * 70) % 150); for (const bx of [60, 740]) { ctx.beginPath(); ctx.moveTo(bx + i * 28, 330 + o * .3); ctx.lineTo(bx + i * 28, 270 + o * .3); ctx.stroke(); } }
+  ctx.lineCap = 'butt';
+  const blink = ((clock * 2.4) | 0) % 2;
+  box(250, 345, 460, 70, blink ? RED : '#B03F2B', 99, 5, 7, 2);
+  T('INSERT PANIC TO START', 480, 381, 36, CREAM, 'ui', 'center', INK, 6);
+  T('SPACEBAR TO PUSH YOUR CART', 480, 445, 22, INK, 'ui');
+  T('ARROW KEYS TO STEER', 480, 472, 22, INK, 'ui');
+  circle(78, 560, 20, '#E8C9A0', 3);                                         // employee hiding behind the counter
+  ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(70, 557, 3, 0, 7); ctx.arc(86, 557, 3, 0, 7); ctx.fill();
+  ctx.fillStyle = RED; ctx.fillRect(58, 536, 40, 9); ctx.lineWidth = 2.5; ctx.strokeStyle = INK; ctx.strokeRect(58, 536, 40, 9);
+  box(20, 572, 170, 62, INK, 120, 3, 0, 1.5); ctx.fillStyle = STEEL; ctx.fillRect(30, 578, 150, 8);
+  T('CHECKOUT 3', 105, 610, 15, CREAM, 'ui');
+  bubble('...is it over yet?', 190, 535, 98, 565);
+  box(280, 490, 400, 88, CREAM, 130, 3, 4, 1.4);                             // who are you today
+  T('TODAY YOU ARE', 480, 504, 13, RED, 'ui');
+  emoji(youChar.emoji, 296, 528, 24, 'left');
+  T(youChar.name, 332, 526, 22, INK, 'ui', 'left');
+  ctx.font = `15px ${F.hand}`; ctx.textAlign = 'center'; ctx.fillStyle = INK;
+  const q = youChar.quirk, mid = q.length > 50 ? q.lastIndexOf(' ', 50) : -1;
+  if (mid > 0) { ctx.fillText(q.slice(0, mid), 480, 549); ctx.fillText(q.slice(mid + 1), 480, 566); } else ctx.fillText(q, 480, 555);
+  box(214, 588, 532, 26, MUSTARD, 133, 2.5, 3, 1);
+  T('PLAY WITH FRIENDS:  [H] HOST A ROOM   ·   [J] JOIN A ROOM', 480, 601, 16, INK, 'ui');
+  T(netMsg || 'NO OATS WERE HARMED IN THE MAKING OF THIS GAME. PROBABLY.', 480, 628, 12, netMsg ? RED : INK, 'hand');
+}
+function wrapT(s, x, y, maxW, lh, size, col, font) {
+  ctx.font = `${size}px ${F[font]}`;
+  let line = '', yy = y;
+  for (const w of s.split(' ')) {
+    const t = line ? line + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && line) { T(line, x, yy, size, col, font); ctx.font = `${size}px ${F[font]}`; line = w; yy += lh; } else line = t;
+  }
+  T(line, x, yy, size, col, font);
+}
+function drawTicker() {
+  if (state !== 'play') return;
+  const lines = LV().ticker.concat(TICK), t = weather ? 'WEATHER ALERT: ' + WEATHER[weather.k].sub : lines[Math.floor(roundT / 6) % lines.length];
+  box(12, 606, 724, 26, CREAM, 77, 2.5, 3, .8); box(12, 606, 62, 26, RED, 78, 2.5, 0, .8);
+  T('NEWS', 43, 620, 14, CREAM, 'ui'); T(t, 84, 620, 16, INK, 'hand', 'left');
+}
+function drawIntro() {
+  const lv = LV();
+  ctx.fillStyle = BEIGE; ctx.fillRect(0, 0, W, HV);
+  for (let gx = 0; gx < W; gx += 48) for (let gy = 0; gy < HV; gy += 48) if (((gx + gy) / 48) % 2) { ctx.fillStyle = TILE2; ctx.fillRect(gx, gy, 48, 48); }
+  star(480, 112, 170 + Math.sin(clock * 8) * 6, 120, 16, clock * .3, MUSTARD);
+  T('LEVEL ' + (level + 1) + ' OF ' + LEVELS.length, 480, 62, 22, INK, 'ui');
+  T('LEVEL ' + (level + 1), 484, 118, 64, RED, 'title'); T('LEVEL ' + (level + 1), 480, 112, 64, CREAM, 'title', 'center', INK, 10);
+  T(lv.name, 480, 190, 40, INK, 'title');
+  box(100, 222, 760, 78, CREAM, 61, 3, 4, 1.4);
+  wrapT('"' + lv.intro + '"', 480, 248, 720, 28, 21, INK, 'hand');
+  T("TODAY'S RIVALS", 480, 326, 22, RED, 'ui');
+  rivalsNext.forEach((c, i) => {
+    const y = 356 + i * 44;
+    box(100, y - 17, 760, 38, c.boss ? MUSTARD : CREAM, 70 + i, 2.5, 3, 1);
+    emoji(c.emoji, 128, y + 2, 24); T(c.name + (c.boss ? '  (BOSS)' : ''), 160, y + 2, 19, INK, 'ui', 'left');
+    T(BIOS[c.name] || '', 840, y + 2, 16, INK, 'hand', 'right');
+  });
+  const blink = ((clock * 2.4) | 0) % 2, ready = performance.now() > lockUntil;
+  box(250, 540, 460, 56, ready ? (blink ? RED : '#B03F2B') : STEEL, 99, 5, 6, 2);
+  T(net === 'client' ? 'WAITING FOR THE HOST...' : ready ? 'SPACE TO PANIC!' : '...', 480, 569, 30, CREAM, 'ui', 'center', INK, 5);
+  T(['TIP: GRAB OATS AT RED STANDS. PARK ON A GREEN SELF-CHECKOUT TO BANK THEM. BANK 3+ FOR A BONUS!', 'TIP: OATS ARE HEAVY. HOARD TOO MANY AND EVERYONE CATCHES YOU.', 'TIP: RAM A CART FULL OF OATS HARD. A BOX FLIES OUT. IT IS YOURS NOW.', 'TIP: WHEN THE FLOOR FLASHES RED, GET OUT. STEEL SHUTTERS ARE COMING.', 'TIP: THE CARTEL RAMS. RAM BACK.'][level], 480, 620, 17, INK, 'hand');
+}
+function drawCountdown() {
+  const n = Math.ceil(cd), txt = n >= 1 ? String(n) : 'GO!';
+  star(480, 330, 150 + Math.sin(clock * 12) * 8, 100, 14, clock, MUSTARD);
+  T(txt, 484, 336, 140, RED, 'title'); T(txt, 480, 330, 140, CREAM, 'title', 'center', INK, 12);
+  box(150, 500, 660, 44, CREAM, 140, 3, 4, 1.2);
+  T('MASH SPACE TO PUSH!  ARROWS STEER!  GRAB OATS, THEN BANK THEM AT A GREEN SELF-CHECKOUT!', 480, 523, 16, INK, 'ui');
+}
+function drawEnd() {
+  ctx.fillStyle = '#292D2Acc'; ctx.fillRect(0, 0, W, HV);
+  const me = player || carts[0]; if (!me) return;
+  const mine = tot(me), others = carts.filter(c => c !== me), best = Math.max(0, ...others.map(tot));
+  const winner = others.find(c => tot(c) === best) || me;
+  let h1, h2, sub;
+  if (mine === 0) { h1 = 'LOCAL ADULT GOES HOME'; h2 = 'WITH CORNFLAKES'; sub = 'Not one box. Neighbours say "tragic, but predictable."'; }
+  else if (mine > best) { h1 = 'LOCAL HERO WINS'; h2 = 'BREAKFAST!'; sub = `${mine} box${mine > 1 ? 'es' : ''} of oats secured. The aisle bows to you.`; }
+  else if (mine === best) { h1 = 'OAT STANDOFF'; h2 = 'ENDS IN A TIE'; sub = 'Nobody happy. Everybody hungry. Very 1987.'; }
+  else { h1 = winner.ch.name.toUpperCase(); h2 = 'STEALS THE OATS'; sub = `"${pick(winner.ch.grab)}" — ${winner.ch.name}`; }
+  if (won && level >= LEVELS.length - 1) { h1 = 'BREAKFAST SAVED!'; h2 = 'THE CARTEL RETIRES'; sub = 'You keep the cat. There is no milk.'; }
+  ctx.save(); ctx.translate(480, 322); ctx.rotate(-.012);
+  box(-420, -300, 840, 600, CREAM, 150, 6, 8, 2.5);
+  T('THE DAILY OAT', 0, -262, 46, INK, 'title');
+  ctx.fillStyle = INK; ctx.fillRect(-390, -232, 780, 4); ctx.fillRect(-390, -226, 780, 2);
+  T(`LEVEL ${level + 1}: ${LV().name}  ·  PRICE: ONE BOX OF OATS  ·  VOL. 1987`, 0, -208, 15, INK, 'hand');
+  box(-250, -188, 500, 28, RED, 160, 3, 0, 1);
+  T('BREAKING: ' + endReason.toUpperCase(), 0, -173, 15, CREAM, 'ui');
+  T(h1, 0, -118, h1.length > 18 ? 40 : 50, INK, 'title'); T(h2, 0, -64, 50, RED, 'title');
+  T(sub, 0, -22, 22, INK, 'hand');
+  carts.slice().sort((a, b) => tot(b) - tot(a)).forEach((c, i) => {
+    const y = 18 + i * 52;
+    box(-280, y, 560, 42, c === me ? MUSTARD : c.pid ? BLUE : BEIGE, 170 + i, c === me ? 3.5 : 2.5, 3, 1);
+    emoji(c.ch.emoji, -250, y + 22, 26);
+    T(c.ch.name + (c === me ? ' (YOU)' : c.pid ? ' (FRIEND)' : ''), -220, y + 22, 20, INK, 'ui', 'left');
+    for (let k = 0; k < Math.min(tot(c), 9); k++) oatBox(262 - k * 24, y + 22, .1 * (k % 3 - 1), .55);
+    if (tot(c) === 0) T('NOTHING', 262, y + 22, 18, RED, 'ui', 'right');
+  });
+  ctx.restore();
+  const ready = performance.now() > lockUntil, blink = ((clock * 2.4) | 0) % 2;
+  box(250, 584, 460, 46, ready ? (blink ? RED : '#B03F2B') : STEEL, 180, 4, 5, 1.5);
+  const lbl = !won ? 'SPACE: TRY LEVEL ' + (level + 1) + ' AGAIN' : level >= LEVELS.length - 1 ? 'SPACE: PLAY AGAIN' : 'SPACE: ON TO LEVEL ' + (level + 2) + '!';
+  T(net === 'client' ? 'WAITING FOR THE HOST...' : ready ? lbl : '...', 480, 608, 28, CREAM, 'ui', 'center', INK, 5);
+}
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = INK; ctx.fillRect(0, 0, W, HV);
+  if (state === 'title') { drawTitle(); return; }
+  if (state === 'lobby') { drawLobby(); return; }
+  if (state === 'join' || state === 'joining') { drawJoin(); return; }
+  if (state === 'intro') { drawIntro(); return; }
+  ctx.save(); ctx.beginPath(); ctx.rect(0, HUD, W, HV - HUD); ctx.clip();
+  const sx = shake > 0 ? rand(-shake, shake) : 0, sy = shake > 0 ? rand(-shake, shake) : 0;
+  let zk = 1, v0x = camX, v0y = camY;
+  if (slowT > 0 && slowC) {                    // last-box moment: ease in on the lucky cart
+    const e = Math.min(1, (SLOW - slowT) * 5, slowT * 3); zk = 1 + .5 * e;
+    const cx = camX + VW / 2 + (slowC.x - camX - VW / 2) * e, cy = camY + VH / 2 + (slowC.y - camY - VH / 2) * e;
+    v0x = cx - VW / (2 * zk); v0y = cy - VH / (2 * zk);
+  }
+  ctx.translate(sx, HUD + sy); ctx.scale(Z * zk, Z * zk); ctx.translate(-v0x, -v0y);
+  drawStore();
+  for (const b of loose) oatBox(b.x, b.y, b.rot, .6);
+  for (const c of carts) if (!c.pid) drawCart(c);
+  if (player) { drawCart(player); drawGuide(); }
+  for (const c of carts) if (c.pid && c !== player) drawCart(c);
+  for (const p of popups) if (!p.screen) {
+    ctx.globalAlpha = Math.min(1, p.t * 2.5);
+    T(p.text, p.x, p.y - (1.1 - p.t) * 28, p.size, p.col, 'title', 'center', INK, 5); ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  drawHud(); drawArrows(); drawMinimap(); drawTicker(); drawWeather();
+  for (const p of popups) if (p.screen) { ctx.globalAlpha = Math.min(1, p.t * 2.5); T(p.text, 480, p.sy || 250, p.size, p.col, 'title', 'center', INK, 8); ctx.globalAlpha = 1; }
+  if (state === 'play' && pushCount < 10) {
+    box(110, 58, 740, 44, CREAM, 190, 3, 4, 1.2);
+    T('MASH [SPACE] TO PUSH!  ← → STEER  ·  DRIVE NEAR OATS TO GRAB!', 480, 81, 21, ((clock * 3) | 0) % 2 ? RED : INK, 'ui');
+  }
+  if (state === 'countdown') drawCountdown();
+  if (state === 'end') drawEnd();
+}
+
+// ---------- online rooms (PeerJS): host runs the whole store, friends send steering + pushes ----------
+let net = 'solo', myId = 'me', roomCode = '', netMsg = '', joinText = '', humans = [], inputs = {};
+let snapT = 0, sendT = 0, myA = -Math.PI / 2, peer = null, hostConn = null;
+const conns = new Map(), NETP = 'scop-oats-', LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ', MAXH = 4;
+const ALL = CHARS.concat(BOSSES), ci = ch => ALL.indexOf(ch);
+
+function endBeep() {
+  if (!player) return;
+  const best = Math.max(0, ...carts.filter(c => c !== player).map(tot));
+  if (tot(player) > best) beep(880, .4, 'triangle', .08, 500); else beep(200, .5, 'sawtooth', .06, -120);
+}
+function closeNet() { try { if (peer) peer.destroy(); } catch (e) {} peer = null; hostConn = null; conns.clear(); }
+function leaveOnline(msg) { closeNet(); net = 'solo'; myId = 'me'; humans = []; inputs = {}; roomCode = ''; newTitle(); netMsg = msg || ''; }
+function broadcast(m) { for (const c of conns.values()) if (c.open) c.send(m); }
+function sendHost(m) { if (hostConn && hostConn.open) hostConn.send(m); }
+
+function hostRoom(tries = 0) {
+  if (typeof Peer === 'undefined') { netMsg = 'Online play needs internet (PeerJS did not load).'; return; }
+  closeNet();
+  net = 'host'; myId = 'host'; humans = [{ id: 'host', ch: youChar }]; inputs = {}; roomCode = ''; netMsg = 'Opening the store...'; state = 'lobby';
+  const code = Array.from({ length: 4 }, () => pick(LETTERS.split(''))).join('');
+  peer = new Peer(NETP + code);
+  peer.on('open', () => { roomCode = code; netMsg = ''; });
+  peer.on('connection', c => {
+    c.on('open', () => {
+      if (humans.length >= MAXH) { c.close(); return; }
+      conns.set(c.peer, c);
+      const taken = humans.map(h => h.ch);
+      humans.push({ id: c.peer, ch: pick(FRIENDLY.concat(CHARS).filter(x => !taken.includes(x))) });
+      beep(500, .08, 'sine', .08); beep(800, .12, 'sine', .08);
+    });
+    c.on('data', m => onClientMsg(c.peer, m));
+    const gone = () => {
+      if (!conns.delete(c.peer)) return;
+      humans = humans.filter(h => h.id !== c.peer); delete inputs[c.peer];
+      for (const k of carts) if (k.pid === c.peer) { k.pid = null; k.isPlayer = false; }   // their cart goes feral (AI)
+    };
+    c.on('close', gone); c.on('error', gone);
+  });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id' && tries < 5) return hostRoom(tries + 1);
+    netMsg = 'Network trouble: ' + e.type;
+  });
+}
+function onClientMsg(id, m) {
+  if (!m) return;
+  if (m.t === 'in') inputs[id] = { a: +m.a || 0, b: !!m.b };
+  else if (m.t === 'push') {
+    const c = carts.find(k => k.pid === id);
+    if (c && (state === 'play' || (state === 'countdown' && cd <= 0))) { if (inputs[id]) c.a = inputs[id].a; push(c); }
+  }
+}
+function snapshot() {
+  return { t: 's', st: state, lv: level, tl, cd, won, er: endReason, rt: roundT, lu: Math.max(0, lockUntil - performance.now()),
+    sh: shelves.map(s => s.stock),
+    c: carts.map(c => [ci(c.ch), Math.round(c.x), Math.round(c.y), +c.a.toFixed(3), Math.round(c.vx), Math.round(c.vy), c.oats,
+      c.bubT > 0 ? c.bub : '', +c.bubT.toFixed(2), c.pid || '', +c.bonkCool.toFixed(2), c.bank || 0, +(c.scan || 0).toFixed(2)]),
+    p: popups.map(p => [Math.round(p.x), Math.round(p.y), +p.t.toFixed(2), p.text, p.col, p.size, p.screen ? 1 : 0, p.sy || 0]),
+    wx: weather ? [weather.k, +weather.t.toFixed(1)] : null,
+    rv: rivalsNext.map(ci), hu: humans.map(h => [h.id, ci(h.ch)]), code: roomCode,
+    lo: loose.map(b => [Math.round(b.x), Math.round(b.y), +b.rot.toFixed(2), Math.round(b.vx), Math.round(b.vy)]),
+    sz: shutters.map(z => [z.at === null ? -1 : z.at, z.warn ? 1 : 0, +z.p.toFixed(2), z.closed ? 1 : 0]),
+    et: +endTimer.toFixed(2), sm: +slowT.toFixed(2), sc: slowC ? carts.indexOf(slowC) : -1 };
+}
+
+function joinRoom() {
+  const code = joinText.toUpperCase().replace(/[^A-Z]/g, '');
+  if (code.length !== 4) { netMsg = 'Room codes are 4 letters.'; return; }
+  if (typeof Peer === 'undefined') { netMsg = 'Online play needs internet (PeerJS did not load).'; return; }
+  closeNet();
+  net = 'client'; state = 'joining'; roomCode = code; netMsg = 'Knocking on the store door...';
+  peer = new Peer();
+  peer.on('open', id => {
+    myId = id;
+    hostConn = peer.connect(NETP + code, { reliable: true });
+    let opened = false;
+    hostConn.on('open', () => { opened = true; netMsg = ''; });
+    hostConn.on('data', onSnap);
+    hostConn.on('close', () => { if (net === 'client') leaveOnline('The host closed the store.'); });
+    setTimeout(() => { if (!opened && net === 'client') { closeNet(); net = 'solo'; state = 'join'; netMsg = 'No store with code ' + code + '.'; } }, 7000);
+  });
+  peer.on('error', e => { closeNet(); net = 'solo'; state = 'join'; netMsg = e.type === 'peer-unavailable' ? 'No store with code ' + code + '.' : 'Network trouble: ' + e.type; });
+}
+let hostHumans = [];
+function onSnap(m) {
+  if (!m || m.t !== 's') return;
+  const prev = state, prevBank = player ? player.bank : 0, prevOats = player ? player.oats : 0, prevBonk = player ? player.bonkCool : 0;
+  state = m.st; level = m.lv; tl = m.tl; cd = m.cd; won = m.won; endReason = m.er; roundT = m.rt; roomCode = m.code;
+  lockUntil = performance.now() + m.lu;
+  if (shelves.length !== m.sh.length) shelves = SHELF_DEF.map(s => ({ ...s, stock: STOCK }));
+  m.sh.forEach((n, i) => { shelves[i].stock = n; });
+  const old = carts;
+  carts = m.c.map((a, i) => {
+    const o = old[i], ch = ALL[a[0]], fresh = !o || o.ch !== ch;
+    const c = fresh ? makeCart(ch, a[1], a[2], a[9] || null) : o;
+    c.tx = a[1]; c.ty = a[2]; c.vx = a[4]; c.vy = a[5]; c.oats = a[6]; c.bub = a[7]; c.bubT = a[8];
+    c.pid = a[9] || null; c.isPlayer = !!c.pid; c.bonkCool = a[10]; c.bank = a[11] || 0; c.scan = a[12] || 0;
+    if (c.pid !== myId || fresh) c.a = a[3];
+    return c;
+  });
+  const me = carts.find(c => c.pid === myId) || null;
+  if (me && (me !== player || (prev !== 'countdown' && state === 'countdown'))) {   // new round: take the host's start pose
+    myA = me.a; camX = clamp(me.x - VW / 2, 0, W - VW); camY = clamp(me.y - VH / 2, 0, H - VH); pushCount = 0; lastTick = 4;
+  } else if (me && player === me) {
+    if (me.oats > prevOats) { shake = 4; beep(660, .14, 'triangle', .09, 420); beep(1200, .2, 'square', .03, -200); }
+    if (me.bonkCool > prevBonk + .5) { shake = 7; beep(90, .14, 'sawtooth', .08, -40); }
+    if (me.bank > prevBank) kaching();
+    else if (me.oats < prevOats) { shake = 9; beep(180, .3, 'sawtooth', .08, -120); }
+  }
+  player = me;
+  loose = (m.lo || []).map(a => ({ x: a[0], y: a[1], rot: a[2], vx: a[3], vy: a[4] }));
+  endTimer = m.et || 0;
+  if (m.sz) {
+    if (shutters.length !== m.sz.length) shutters = SHUT_DEF.map(d => ({ ...d, at: null, warn: false, p: 0, closed: false }));
+    m.sz.forEach((a, i) => {
+      const z = shutters[i], wasW = z.warn, wasC = z.closed;
+      z.at = a[0] < 0 ? null : a[0]; z.warn = !!a[1]; z.p = a[2]; z.closed = !!a[3];
+      if (state === 'play' && z.warn && !wasW) alarm();
+      if (state === 'play' && z.closed && !wasC) { shake = 12; clang(); }
+    });
+  }
+  if (m.sm > 0 && slowT <= 0) chime();
+  slowT = m.sm || 0; slowC = m.sc >= 0 ? carts[m.sc] : null;
+  popups = m.p.map(a => ({ x: a[0], y: a[1], t: a[2], text: a[3], col: a[4], size: a[5], screen: !!a[6], sy: a[7] || 0 }));
+  const hadW = !!weather; weather = m.wx ? { k: m.wx[0], t: m.wx[1] } : null; if (weather && !hadW && state === 'play') alarm();
+  rivalsNext = m.rv.map(i => ALL[i]);
+  hostHumans = m.hu.map(a => ({ id: a[0], ch: ALL[a[1]] }));
+  if (prev === 'play' && state === 'end') endBeep();
+}
+function clientUpdate(dt) {
+  if (state === 'countdown') {
+    const n = Math.ceil(cd);
+    if (n !== lastTick && n >= 1) { lastTick = n; beep(330, .1, 'triangle', .06); }
+    if (cd <= 0 && lastTick !== 0) { lastTick = 0; beep(660, .25, 'triangle', .08, 300); }
+  }
+  if (player && (state === 'play' || state === 'countdown')) {
+    if (keys.ArrowLeft || keys.KeyA) myA -= 3.2 * player.ch.turn * dt;
+    if (keys.ArrowRight || keys.KeyD) myA += 3.2 * player.ch.turn * dt;
+    player.a = myA;
+  }
+  const k = 1 - Math.exp(-14 * dt);
+  for (const c of carts) {
+    if (c.tx === undefined) continue;
+    c.tx += c.vx * dt; c.ty += c.vy * dt;                 // dead-reckon between host snapshots
+    c.x += (c.tx - c.x) * k; c.y += (c.ty - c.y) * k;
+    c.bubT -= dt;
+  }
+  for (const b of loose) { b.x += b.vx * dt; b.y += b.vy * dt; }
+  popups = popups.filter(p => (p.t -= dt) > 0);
+  shake = Math.max(0, shake - 30 * dt);
+  updateCamera(dt);
+}
+
+// keys for the title / lobby / join screens
+addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if ((state === 'title' || (state === 'lobby' && net === 'host')) && /^Digit[1-5]$/.test(e.code)) {   // demo shortcut: jump to level N
+    level = +e.code[5] - 1; goIntro(); beep(440, .08, 'triangle', .06); return;
+  }
+  if (state === 'title' && performance.now() > lockUntil) {
+    if (e.code === 'KeyH') { netMsg = ''; hostRoom(); }
+    else if (e.code === 'KeyJ') { netMsg = ''; joinText = ''; state = 'join'; }
+  } else if (state === 'join') {
+    if (e.code === 'Escape') { state = 'title'; netMsg = ''; }
+    else if (e.code === 'Backspace') joinText = joinText.slice(0, -1);
+    else if (e.code === 'Enter') joinRoom();
+    else if (/^Key[A-Z]$/.test(e.code) && joinText.length < 4) { joinText += e.code[3]; if (joinText.length === 4) joinRoom(); }
+  } else if (e.code === 'Escape' && (state === 'lobby' || net === 'client' || (net === 'host' && state === 'end'))) leaveOnline('');
+});
+
+function drawLobby() {
+  ctx.fillStyle = BEIGE; ctx.fillRect(0, 0, W, HV);
+  for (let gx = 0; gx < W; gx += 48) for (let gy = 0; gy < HV; gy += 48) if (((gx + gy) / 48) % 2) { ctx.fillStyle = TILE2; ctx.fillRect(gx, gy, 48, 48); }
+  const list = net === 'host' ? humans : hostHumans;
+  ctx.save(); ctx.translate(480, 150); ctx.rotate(-.03);
+  box(-260, -100, 520, 200, RED, 201, 6, 7, 3);
+  T('STORE CODE', 0, -64, 22, CREAM, 'ui');
+  T(roomCode || '····', 4, 14, 96, INK, 'title'); T(roomCode || '····', 0, 10, 96, MUSTARD, 'title', 'center', INK, 10);
+  T(net === 'host' ? 'Friends: open this page, press J, type the code' : 'You are in. Waiting for the host.', 0, 76, 18, CREAM, 'hand');
+  ctx.restore();
+  T('SHOPPERS IN THE QUEUE (' + list.length + '/' + MAXH + ')', 480, 296, 22, RED, 'ui');
+  list.forEach((h, i) => {
+    const y = 334 + i * 46, me = h.id === myId;
+    box(220, y - 18, 520, 38, me ? MUSTARD : CREAM, 210 + i, me ? 3.5 : 2.5, 3, 1);
+    emoji(h.ch.emoji, 250, y + 2, 24); T(h.ch.name + (me ? '  (YOU)' : h.id === 'host' ? '  (HOST)' : ''), 282, y + 2, 20, INK, 'ui', 'left');
+  });
+  if (netMsg) T(netMsg, 480, 530, 18, RED, 'hand');
+  const blink = ((clock * 2.4) | 0) % 2;
+  if (net === 'host' && roomCode) {
+    box(250, 548, 460, 52, blink ? RED : '#B03F2B', 99, 5, 6, 2);
+    T('SPACE: OPEN THE DOORS!', 480, 575, 28, CREAM, 'ui', 'center', INK, 5);
+  }
+  T('ESC: LEAVE', 480, 624, 15, INK, 'hand');
+}
+function drawJoin() {
+  ctx.fillStyle = BEIGE; ctx.fillRect(0, 0, W, HV);
+  for (let gx = 0; gx < W; gx += 48) for (let gy = 0; gy < HV; gy += 48) if (((gx + gy) / 48) % 2) { ctx.fillStyle = TILE2; ctx.fillRect(gx, gy, 48, 48); }
+  T('JOIN A STORE', 480, 120, 56, RED, 'title');
+  T('Type the 4-letter code from the host\'s screen', 480, 176, 22, INK, 'hand');
+  for (let i = 0; i < 4; i++) {
+    box(300 + i * 96, 230, 76, 96, CREAM, 220 + i, 4, 5, 1.5);
+    const ch = joinText[i] || (i === joinText.length && ((clock * 2) | 0) % 2 ? '_' : '');
+    T(ch, 338 + i * 96, 280, 60, INK, 'title');
+  }
+  T(state === 'joining' ? 'Knocking on the store door...' : netMsg || 'ENTER: JOIN   ·   ESC: BACK', 480, 380, 20, netMsg && state !== 'joining' ? RED : INK, 'ui');
+}
+
+// ---------- main loop ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  clock += dt;
+  const sdt = slowT > 0 ? dt * .3 : dt; slowT = Math.max(0, slowT - dt);
+  if (net === 'client') clientUpdate(dt); else update(sdt);
+  if (net === 'host') { snapT += dt; if (snapT >= .05) { snapT = 0; broadcast(snapshot()); } }
+  if (net === 'client') { sendT += dt; if (sendT >= .033) { sendT = 0; sendHost({ t: 'in', a: myA, b: !!(keys.ArrowDown || keys.KeyS) }); } }
+  render();
+  requestAnimationFrame(frame);
+}
+newTitle();
+{ const rp = new URLSearchParams(location.search).get('room'); if (rp) { joinText = rp.toUpperCase().slice(0, 4); joinRoom(); } }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
