@@ -8,6 +8,8 @@ A chaotic top-down shopping-cart race that runs in the browser. The store has al
 
 I'm a hands-on product manager, and I build things myself to understand what's possible rather than only write specs about it. This game was my entry in a **speedgaming hackathon hosted by [Lossfunk](https://lossfunk.com)**, run to find out how good AI agents are at building games.
 
+**The format:** before the build, each participant gets two randomly generated words and has to make a game from them. Mine were **steel** and **scarcity**, which became steel-cut oats and a store that never restocks.
+
 - **Time to build:** 45 minutes
 - **Code:** Claude Sonnet 5.5 on Medium effort, with an Opus 5.5 subagent as a quick code reviewer
 - **Design theme:** ChatGPT
