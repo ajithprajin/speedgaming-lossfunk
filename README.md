@@ -4,6 +4,15 @@ A chaotic top-down shopping-cart race that runs in the browser. The store has al
 
 **Play it:** https://ajithprajin.github.io/speedgaming-lossfunk/
 
+## Why I built this
+
+I'm a hands-on product manager, and I build things myself to understand what's possible rather than only write specs about it. This game was my entry in a **speedgaming hackathon hosted by [Lossfunk](https://lossfunk.com)**, run to find out how good AI agents are at building games.
+
+- **Time to build:** 45 minutes
+- **Code:** Claude Sonnet 5.5 on Medium effort, with an Opus 5.5 subagent as a quick code reviewer
+- **Design theme:** ChatGPT
+- **My role:** product direction and playtesting
+
 ## How to play
 
 - Drive a cart around the store and grab oat boxes from the stands. Each stand holds 3 boxes, and they are never restocked.
